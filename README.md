@@ -5,6 +5,7 @@ Faultline Flight is a browser flight and destruction sandbox set in three fictio
 ```text
 crash-voxel/
 ├── README.md
+├── vercel.json
 ├── dist/
 │   ├── index.html
 │   ├── styles.css
@@ -43,6 +44,10 @@ node --preserve-symlinks --preserve-symlinks-main tools/serve.mjs
 Open [http://127.0.0.1:5173](http://127.0.0.1:5173/) in a browser with WebGL 2. The project uses pinned CDN imports and requires internet access on first load. The contents of `dist/` can also be served by any static HTTP host.
 
 To test on an iPad on the same private network, append `--host=0.0.0.0` and open the computer’s network address on port 5173. Touch controls work without a motion sensor. Browser motion permissions can require HTTPS.
+
+## Deploy on Vercel
+
+Import the GitHub repository and leave **Root Directory** at the repository root. The checked-in `vercel.json` serves `dist/` directly with the **Other** framework preset and empty install and build commands. The entry point is `dist/index.html`, served at `/`.
 
 ## Flight controls
 
