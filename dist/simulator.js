@@ -14,6 +14,7 @@ import { Environment, spawnFor } from './destructibleWorld.js';
 import { FlightParticles } from './particles.js';
 import { FlightAudio } from './audio.js';
 import { InputControls } from './inputControls.js';
+import { ImpactReport } from './impactReport.js';
 
 const get = (id) => document.getElementById(id);
 const { clamp, radToDeg } = T.MathUtils;
@@ -68,7 +69,7 @@ function lighting(scene, camera, renderer, mode, map) {
   const color = new T.Color(mode === 'dusk' ? '#ffd0a9' : mode === 'day' ? '#fff5dd' : '#ffd2a0');
   const elevation = mode === 'day' ? .89 : mode === 'dusk' ? .085 : .31;
   const sun = new T.Vector3(-.94, elevation, .31).normalize();
-  scene.fog = new T.FogExp2(mode === 'dusk' ? '#697690' : map === 'alpine' ? '#9daec2' : '#8fa6b8', map === 'city' ? .000087 : .000059);
+  scene.fog = new T.FogExp2(mode === 'dusk' ? '#7d91a4' : map === 'alpine' ? '#b2c4ce' : '#b4c9d3', map === 'city' ? .000159 : .000124);
   const sky = new Sky();
   sky.scale.setScalar(48500);
   Object.assign(sky.material.uniforms.turbidity, { value: mode === 'day' ? 4 : 7 });
@@ -203,6 +204,7 @@ export async function startSimulation({ aircraft, map, options, context, returnT
   let cameraReady = false;
   const commandZero = { pitch: 0, roll: 0, yaw: 0, throttle: aircraft.trimThrottle ?? .64, wheelBrake: false };
   const control = new InputControls({ canvas, actions: dispatch, tilt: options.tilt });
+  const report = new ImpactReport(aircraft, map, events.signal, () => dispatch('restart'));
 
   function resize() {
     const width = Math.max(1, flight.clientWidth || window.innerWidth);
@@ -217,7 +219,8 @@ export async function startSimulation({ aircraft, map, options, context, returnT
     sortie?.light.shadows.updateFrustums();
   }
 
-  function majorImpact(position, strength) {
+  function majorImpact(position, strength, details) {
+    report.begin(details, lastFrame || performance.now(), sortie.craft);
     shake = Math.max(shake, strength);
     impactLocation = position;
     impactCamera = position.clone().add(new T.Vector3(aircraft.length * 1.3, aircraft.length * .42, aircraft.length * .68));
@@ -253,6 +256,7 @@ export async function startSimulation({ aircraft, map, options, context, returnT
       }
       destroyScene(sortie);
       sortie = next;
+      report.reset();
       displayParts(sortie.craft);
       render.scene = scene;
       t = hudTimer = accumulated = shake = automatic = 0;
@@ -307,18 +311,19 @@ export async function startSimulation({ aircraft, map, options, context, returnT
     updateButtons();
   }
 
-  function onContact({ a, b, impulse, direction }) {
+  function onContact({ a, b, impulse, point }) {
     if (impulse < 80) return;
     const { craft, environment } = sortie;
     if (a.part && b.part && a.part.attached && b.part.attached) return;
     for (const [source, other] of [[a, b], [b, a]]) {
       if (source.part) {
-        const point = vec(source.body.translation());
-        if (other.type === 'terrain') point.y = Math.max(environment.height(point.x, point.z), point.y - aircraft.radius * .7);
-        craft.hit(source.part, impulse, point, t, false);
+        const contact = point?.clone() ?? vec(source.body.worldCom());
+        if (!point && other.type === 'terrain') contact.y = Math.max(environment.height(contact.x, contact.z), contact.y - aircraft.radius * .7);
+        const surface = other.type === 'terrain' ? 'Ground' : other.section ? 'Structure' : 'Debris';
+        craft.hit(source.part, impulse, contact, t, false, { surface, velocity: source.part.entryVelocity });
       }
-      if (source.section && other.mass && (other.type === 'fragment' || other.type === 'aircraft')) {
-        environment.fracture(source.section, impulse, direction, vec(other.body.linvel()));
+      if (source.section && other.mass) {
+        environment.damage.hit(source.section, source.cell, other, impulse, other.part?.entryVelocity ?? vec(other.body.linvel()), point);
       }
     }
   }
@@ -326,17 +331,19 @@ export async function startSimulation({ aircraft, map, options, context, returnT
   function simulate(command) {
     const { craft, aero, environment, physics, effects } = sortie;
     craft.actuate(command, STEP);
-    tracking = aero.apply(command, t, STEP);
+    tracking = aero.apply(command, t, STEP, environment);
     craft.suspension(environment, command);
-    const objects = craft.parts.map((part) => part.physics).concat(environment.fragments.map(({ object }) => object));
-    for (const { object } of environment.fragments) {
+    const loose = [...environment.fragments, ...craft.debris.active];
+    const objects = craft.parts.map((part) => part.physics).concat(loose.map(({ object }) => object));
+    for (const { object } of loose) {
       object.body.resetForces(false);
       object.body.resetTorques(false);
     }
     environment.buoyancy(objects, STEP);
     for (const part of craft.parts) {
+      part.entryVelocity = vec(part.physics.body.linvel());
       if (!part.waterImpact) continue;
-      craft.hit(part, part.waterImpact.impulse, part.waterImpact.splash, t, true);
+      craft.hit(part, part.waterImpact.impulse, part.waterImpact.splash, t, true, { velocity: part.waterImpact.velocity });
       part.waterImpact = undefined;
     }
     physics.step(onContact);
@@ -489,10 +496,11 @@ export async function startSimulation({ aircraft, map, options, context, returnT
       simulate(command);
       accumulated -= STEP;
     }
-    sortie.craft.sync(simTime, command, cameraMode === 2, sortie.aero.rpm);
+    sortie.craft.sync(simTime, cameraMode === 2, sortie.aero.rpm);
     trackCamera(dt);
     sortie.light.update(t);
     sortie.effects.update(simTime, camera);
+    report.tick(now);
     updateHud(dt, command);
     composer.render();
     frame = requestAnimationFrame(loop);
@@ -503,6 +511,7 @@ export async function startSimulation({ aircraft, map, options, context, returnT
     stopped = true;
     cancelAnimationFrame(frame);
     events.abort();
+    report.reset();
     control.dispose();
     audio.dispose();
     destroyScene(sortie);

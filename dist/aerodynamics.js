@@ -1,7 +1,7 @@
 import { MathUtils, Vector3 } from 'three';
 import { GRAVITY, orientation, vec } from './physics.js';
 
-const { clamp, degToRad, lerp } = MathUtils;
+const { clamp, damp, degToRad, lerp } = MathUtils;
 const FORWARD = new Vector3(0, 0, -1);
 const RIGHT = new Vector3(1, 0, 0);
 const UP = new Vector3(0, 1, 0);
@@ -60,7 +60,7 @@ export class Aerodynamics {
     this.tailTrim = totalCoefficient * tailShare / .156;
   }
 
-  apply(command, time, dt) {
+  apply(command, time, dt, environment) {
     const craft = this.aircraft;
     const spec = craft.spec;
     const root = craft.root.physics.body;
@@ -72,11 +72,15 @@ export class Aerodynamics {
     const density = airDensity(position.y);
     const speed = relative.length();
     const q = .5 * density * speed * speed;
-    this.alpha = Math.atan2(-relative.y, Math.max(1, -relative.z));
+    this.alpha = Math.atan2(-relative.y, -relative.z);
+    const height = environment ? Math.max(0, position.y - Math.max(environment.water ? 0 : -Infinity,
+      environment.height(position.x, position.z))) : Infinity;
+    const cushion = (1 - mix(.04, .68, height / spec.span)) * (1 - mix(.18, .60, Math.abs(this.alpha)));
     this.indicated = speed * Math.sqrt(density / AIR_AT_SEA_LEVEL) * 1.943844;
     this.mach = speed / soundSpeed(position.y);
     const stallAngle = degToRad(15 + craft.flaps * 2);
-    this.stall = !craft.wrecked && (Math.abs(this.alpha) > stallAngle || (this.indicated < spec.stall * (1 - craft.flaps * .15) && position.y > 15));
+    const stalled = Math.abs(this.alpha) > stallAngle || (this.indicated < spec.stall * (1 - craft.flaps * .18) && height > 11);
+    this.stall = !craft.wrecked && stalled;
     const target = craft.wrecked ? 0 : command.throttle;
     this.rpm = lerp(this.rpm, target, 1 - Math.exp(-dt * (spec.prop ? 2.9 : 1.18)));
     const sonicDrag = .035 * mix(.72, .99, this.mach) * (1 - .45 * mix(1.05, 1.55, this.mach));
@@ -87,7 +91,7 @@ export class Aerodynamics {
     }
     for (const part of craft.parts) {
       const body = part.physics.body;
-      const point = vec(body.translation());
+      const point = vec(body.worldCom());
       const local = vec(body.linvel()).sub(windAt(point, time, this.gusty, this.map)).applyQuaternion(inverse);
       const v = local.length();
       if (!part.attached || craft.wrecked) {
@@ -95,28 +99,33 @@ export class Aerodynamics {
         body.addForce(local.applyQuaternion(rotation).multiplyScalar(-.19 * density * v * part.dragArea), false);
         continue;
       }
-      const health = .28 + part.health * .72;
+      const health = .12 + part.health ** 1.2 * .88;
       const partialQ = .5 * airDensity(point.y) * v * v;
       let force = new Vector3();
       if (part.role === 'wing') {
         const side = Math.sign(part.offset.x);
         const fraction = wingFraction(part);
-        const alpha = Math.atan2(-local.y, Math.max(1, -local.z));
-        const deflected = alpha - side * command.roll * .091 * spec.roll;
-        const separated = mix(stallAngle * .82, stallAngle * 1.48, Math.abs(deflected));
-        const attachedLift = clamp(this.trimCoefficient + 5.05 * deflected + craft.flaps * .48 - craft.airbrake * .38, -1.37, 2.08);
-        const postStall = .83 * Math.sin(2 * (deflected + this.trimCoefficient / 5.05));
-        const coefficient = lerp(attachedLift, postStall, separated) * health;
-        const induced = coefficient ** 2 / (Math.PI * this.aspect * .80);
-        const drag = .017 + induced + craft.flaps * .059 + craft.airbrake * .18 + separated * .23 + sonicDrag;
+        const alpha = Math.atan2(-local.y, -local.z);
+        const aileron = part.id.includes('outer') ? 1.0 : .31;
+        const deflected = alpha - side * craft.aileron * aileron * .145 * spec.roll;
+        const separationGoal = mix(stallAngle * .82, stallAngle * 1.49, Math.abs(deflected));
+        part.separation = damp(part.separation || 0, separationGoal, separationGoal > (part.separation ?? 0) ? 9.5 : 3.4, dt);
+        const flapLift = craft.flaps * (part.id.includes('inner') ? .61 : .28);
+        const attachedLift = clamp(this.trimCoefficient + 4.65 * deflected + flapLift - craft.airbrake * .41, -1.45, 2.15);
+        const postStall = .88 * Math.sin(2 * (deflected + this.trimCoefficient / 5.05));
+        const coefficient = lerp(attachedLift, postStall, part.separation) * health * (1 + cushion * .08);
+        const induced = coefficient ** 2 / (Math.PI * this.aspect * .80) * (1 - cushion * .43);
+        const drag = .0165 + induced + craft.flaps * .051 + craft.airbrake * .184
+          + part.separation * (.14 + .46 * Math.sin(deflected) ** 2) + sonicDrag;
         force = crossflowForce(local, RIGHT, partialQ * spec.area * fraction * coefficient,
           partialQ * spec.area * fraction * drag);
       } else if (part.role === 'stabilizer') {
-        const alpha = Math.atan2(-local.y, Math.max(1, -local.z));
-        const stabilizingAlpha = alpha - this.alpha * .32;
+        const alpha = Math.atan2(-local.y, -local.z);
+        const stabilizingAlpha = clamp(alpha - this.alpha * .33, -.64, .64);
         const elevator = craft.elevator * .98;
         const coefficient = clamp(this.tailTrim + 4.48 * stabilizingAlpha - elevator - .044 * craft.flaps, -1.18, 1.18);
-        force = crossflowForce(local, RIGHT, partialQ * spec.area * .078 * coefficient * health,
+        const slipstream = spec.prop ? this.rpm ** 2 * 87 : 0;
+        force = crossflowForce(local, RIGHT, (partialQ + slipstream) * spec.area * .078 * coefficient * health,
           partialQ * spec.area * .078 * (.019 + coefficient ** 2 * .075));
       } else if (part.role === 'fin') {
         const beta = Math.atan2(local.x, Math.max(1, -local.z));
@@ -142,7 +151,8 @@ export class Aerodynamics {
     if (!craft.wrecked) {
       // Damping acts in the body frame so drag on a banked airframe damps the same axes.
       const scale = Math.min(q, 25000) * spec.area * spec.span;
-      const torque = new Vector3(-angular.x * .014 - this.alpha * .018, -angular.y * .0069, -angular.z * .0087)
+      const trimAngle = clamp(this.alpha, -.36, .36);
+      const torque = new Vector3(-angular.x * .0172 - trimAngle * .019, -angular.y * .0088, -angular.z * .0108)
         .multiplyScalar(scale);
       const separation = mix(stallAngle, stallAngle * 1.55, Math.abs(this.alpha));
       torque.z += scale * separation * (.0028 * Math.sin(time * 9.2) - relative.x * .00013);

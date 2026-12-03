@@ -5,7 +5,8 @@ export const STEP = 1 / 120;
 export const GRAVITY = 9.80665;
 const ATTACHED = 0x00010006;
 const FREE = 0x00040007;
-const WORLD = 0x00020005;
+const SHARD = 0x0008000A;
+const WORLD = 0x0002000D;
 const ROTATION = { x: 0, y: 0, z: 0, w: 1 };
 let initialized;
 
@@ -39,13 +40,13 @@ class Physics {
     return object;
   }
 
-  addDynamic({ position, rotation = ROTATION, velocity = new Vector3(), mass, shape, metadata, attached = false }) {
+  addDynamic({ position, rotation = ROTATION, velocity = new Vector3(), mass, shape, metadata, attached = false, shard = false }) {
     const body = this.world.createRigidBody(RAPIER.RigidBodyDesc.dynamic()
       .setTranslation(position.x, position.y, position.z).setRotation(rotation)
       .setLinvel(velocity.x, velocity.y, velocity.z).setLinearDamping(.009)
       .setAngularDamping(.11).setCcdEnabled(true).setCanSleep(!attached));
     const collider = this.world.createCollider(shape.setMass(mass).setFriction(.64).setRestitution(.19)
-      .setCollisionGroups(attached ? ATTACHED : FREE)
+      .setCollisionGroups(shard ? SHARD : attached ? ATTACHED : FREE)
       .setActiveEvents(RAPIER.ActiveEvents.CONTACT_FORCE_EVENTS)
       .setContactForceEventThreshold(80), body);
     const object = { ...metadata, body, collider, mass };
@@ -82,7 +83,19 @@ class Physics {
       const b = this.objects.get(event.collider2());
       if (!a || !b) return;
       const direction = vec(event.maxForceDirection());
-      contacts.push({ a, b, impulse: event.totalForceMagnitude() * STEP, direction });
+      const impulse = event.totalForceMagnitude() * STEP;
+      let point, depth = Infinity;
+      if (impulse >= 85 && (a.part || b.part || a.section || b.section)) {
+        this.world.contactPair(a.collider, b.collider, (manifold) => {
+          for (let i = 0; i < manifold.numSolverContacts(); i++) {
+            const distance = manifold.solverContactDist(i);
+            if (distance >= depth) continue;
+            depth = distance;
+            point = vec(manifold.solverContactPoint(i));
+          }
+        });
+      }
+      contacts.push({ a, b, impulse, direction, point });
     });
     for (const contact of contacts) onContact(contact);
   }

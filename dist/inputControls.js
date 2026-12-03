@@ -26,6 +26,7 @@ export class InputControls {
     this.canvas = canvas;
     this.dispatch = dispatch;
     listen(window, 'keydown', (event) => {
+      if (event.target instanceof Element && event.target.closest('dialog[open]')) return;
       if (event.target instanceof HTMLInputElement || event.target instanceof HTMLSelectElement) return;
       if (event.code === 'Space' && event.target instanceof HTMLButtonElement) return;
       if (pressedKeys.has(event.code)) {

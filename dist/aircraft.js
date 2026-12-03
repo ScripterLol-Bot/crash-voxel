@@ -3,6 +3,7 @@ import {
 } from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { GRAVITY, RAPIER, orientation, vec } from './physics.js';
+import { AirframeDebris, advanceBuckle, drawBuckle, recordSkin, setBuckle } from './airframeDamage.js';
 
 const { clamp, damp } = MathUtils;
 const DOWN = new Vector3(0, -1, 0);
@@ -43,7 +44,7 @@ function surfaceTexture() {
 }
 
 function collisionShape(node, role, spec, bounds) {
-  if (role === 'gear') return RAPIER.ColliderDesc.ball(spec.radius * .26).setTranslation(0, -spec.radius * .98, 0).setFriction(1);
+  if (role === 'gear') return { shape: RAPIER.ColliderDesc.ball(spec.radius * .26).setTranslation(0, -spec.radius * .98, 0).setFriction(1) };
   const skin = node.children.find((child) => child.userData.hull);
   if (skin) {
     const positions = [];
@@ -59,13 +60,14 @@ function collisionShape(node, role, spec, bounds) {
         positions.push(vertex.x, vertex.y, vertex.z);
       }
     });
-    const hull = RAPIER.ColliderDesc.convexHull(new Float32Array(positions));
-    if (hull) return hull;
+    const hullPoints = new Float32Array(positions);
+    const hull = RAPIER.ColliderDesc.convexHull(hullPoints);
+    if (hull) return { shape: hull, hullPoints };
   }
   const size = bounds.getSize(new Vector3()).multiplyScalar(.48);
   const center = bounds.getCenter(new Vector3()).sub(node.position);
-  return RAPIER.ColliderDesc.cuboid(Math.max(.12, size.x), Math.max(.12, size.y), Math.max(.12, size.z))
-    .setTranslation(center.x, center.y, center.z);
+  return { shape: RAPIER.ColliderDesc.cuboid(Math.max(.12, size.x), Math.max(.12, size.y), Math.max(.12, size.z))
+    .setTranslation(center.x, center.y, center.z) };
 }
 
 export async function loadAircraft({ scene, physics, spec, spawn, prepareMaterial, effects }) {
@@ -73,7 +75,7 @@ export async function loadAircraft({ scene, physics, spec, spawn, prepareMateria
   model.updateMatrixWorld(true);
   const nodes = [];
   model.traverse((node) => { if (node.name.startsWith('P_')) nodes.push(node); });
-  const aircraft = new Aircraft({ scene, physics, spec, spawn, effects });
+  const aircraft = new Aircraft({ scene, physics, spec, spawn, effects, prepareMaterial });
   const totalWeight = nodes.reduce((total, node) => {
     const id = node.name.slice(2);
     return total + (weight[id] ?? weight[roleFor(id)]);
@@ -83,7 +85,8 @@ export async function loadAircraft({ scene, physics, spec, spawn, prepareMateria
     const id = node.name.slice(2);
     const role = roleFor(id);
     const bounds = new Box3().setFromObject(node);
-    const shape = collisionShape(node, role, spec, bounds);
+    const { shape, hullPoints } = collisionShape(node, role, spec, bounds);
+    const skin = hullPoints ? recordSkin(node) : [];
     const offset = node.getWorldPosition(new Vector3());
     const controls = [];
     const materials = new Map();
@@ -116,8 +119,9 @@ export async function loadAircraft({ scene, physics, spec, spawn, prepareMateria
     });
     const size = bounds.getSize(new Vector3());
     const part = { id, role, name: nameFor(id), offset, node, controls, materials, physics: physicsObject,
-      mass, dragArea: Math.max(.35, size.x * size.y), health: 1, attached: true, burning: false, burnAge: 0,
-      impactAt: -10, stress: 0, deformation: 0, aeroLoad: 0, children: [] };
+      size, hullPoints, skin, mass, dragArea: Math.max(.35, size.x * size.y), health: 1, attached: true, burning: false, burnAge: 0,
+      impactAt: -10, stress: 0, crush: 0, crushTarget: 0, colliderCrush: 0, drawnCrush: 0, sheds: 0,
+      aeroLoad: 0, children: [] };
     physicsObject.part = part;
     aircraft.parts.push(part);
     aircraft.byId.set(id, part);
@@ -142,23 +146,25 @@ export async function loadAircraft({ scene, physics, spec, spawn, prepareMateria
       part.physics.collider.setSensor(true);
     }
   }
-  aircraft.sync(0, { roll: 0 }, false, 0);
+  aircraft.sync(0, false, 0);
   return aircraft;
 }
 
 class Aircraft {
-  constructor({ scene, physics, spec, spawn, effects }) {
+  constructor({ scene, physics, spec, spawn, effects, prepareMaterial }) {
     Object.assign(this, { scene, physics, spec, spawn, effects });
     this.parts = [];
     this.byId = new Map();
     this.flapSetting = this.flaps = 0;
     this.gearGoal = this.gear = 0;
     this.brakeGoal = this.airbrake = 0;
-    this.elevator = this.rudder = 0;
+    this.elevator = this.rudder = this.aileron = 0;
     this.ramp = this.rampGoal = 0;
     this.wrecked = false;
     this.firstImpact = false;
     this.contactCount = 0;
+    this.debris = new AirframeDebris(scene, physics, prepareMaterial);
+    this.stressWaves = [];
   }
 
   control(action) {
@@ -171,6 +177,7 @@ class Aircraft {
       for (const [id, speed] of [['canopy', 15], ['seat', 10]]) {
         const part = this.byId.get(id);
         if (!part?.attached) continue;
+        part.ejected = true;
         this.detach(part);
         const up = new Vector3(id === 'canopy' ? -.27 : .23, 1, .14).applyQuaternion(orientation(this.root.physics.body));
         part.physics.body.applyImpulse(up.multiplyScalar(part.mass * speed), true);
@@ -184,6 +191,7 @@ class Aircraft {
     this.airbrake = damp(this.airbrake, this.brakeGoal, 5.2, dt);
     this.elevator = damp(this.elevator, this.wrecked ? 0 : command.pitch, 13, dt);
     this.rudder = damp(this.rudder, this.wrecked ? 0 : command.yaw, 10, dt);
+    this.aileron = damp(this.aileron, this.wrecked ? 0 : command.roll, 9 + this.spec.roll * 5, dt);
     this.ramp = damp(this.ramp, this.rampGoal, 2, dt);
     this.contactCount = 0;
   }
@@ -209,7 +217,8 @@ class Aircraft {
       this.contactCount++;
       const normal = vec(hit.normal);
       const contact = hub.clone().addScaledVector(down, hit.timeOfImpact);
-      const velocity = vec(body.linvel());
+      const velocity = new Vector3().crossVectors(vec(body.angvel()), contact.clone().sub(vec(body.worldCom())))
+        .add(vec(body.linvel()));
       const inwardSpeed = -velocity.dot(normal);
       const weightPerWheel = this.spec.mass * GRAVITY * (part.id === 'gear_nose' ? .16 : .42);
       const compression = clamp(extension + tire - hit.timeOfImpact, 0, travel);
@@ -225,14 +234,14 @@ class Aircraft {
       const roll = clamp(-velocity.dot(forward) * weightPerWheel * (command.wheelBrake ? .12 : .003), -load * .72, load * .72);
       body.addForceAtPoint(normal.multiplyScalar(load).addScaledVector(across, side).addScaledVector(forward, roll), contact, true);
       part.compression = compression;
-      if (compression > travel * .92 && inwardSpeed > 8) {
-        this.hit(part, inwardSpeed * part.mass, contact, environment.time, false);
+      if (compression >= travel * .93 && inwardSpeed > 7.8) {
+        this.hit(part, inwardSpeed * part.mass * .78, contact, environment.time, false, { velocity, surface: 'Runway / ground' });
       }
     }
   }
 
   detach(part) {
-    if (!part.attached || part === this.root) return;
+    if (part === this.root || !part.physics.joint?.isValid()) return;
     this.physics.release(part.physics);
     const disown = (item) => {
       item.attached = false;
@@ -245,7 +254,7 @@ class Aircraft {
     disown(part);
   }
 
-  hit(part, impulse, position, time, water) {
+  hit(part, impulse, position, time, water, contact = {}) {
     const shock = impulse / (part.mass + this.spec.mass * .014);
     if (!Number.isFinite(shock) || (shock < 1.25 && time - part.impactAt < .10)) return;
     if (shock < 2.2) {
@@ -255,31 +264,76 @@ class Aircraft {
       }
       return;
     }
-    if (time - part.impactAt < .065 && shock < 13) return;
+    if (time - part.impactAt < .069) return;
+    const attached = part.attached;
     part.impactAt = time;
     const strength = this.spec.durability * fracture[part.role];
-    const damage = Math.pow(shock / 21, 1.32) / strength * (water ? .64 : 1);
-    part.health = clamp(part.health - damage, 0, 1);
-    part.deformation = Math.max(part.deformation, Math.min(.22, damage * .105));
-    this.effects.impact(position, Math.min(1.6, shock / 19), water ? 'water' : 'metal');
-    if (part.attached && shock >= 8.2 && !this.firstImpact) {
+    const damage = Math.min(2.4, Math.pow(shock / 18.8, 1.28) / strength * (water ? .78 : 1));
+    this.damagePart(part, damage, position, time, water);
+    if (!water) this.effects.impact(position, Math.min(1.55, shock / 19), 'metal');
+    if (attached && shock >= (part.role === 'gear' ? 13 : 8.2) && !this.firstImpact) {
       this.firstImpact = true;
-      this.effects.majorImpact(position, Math.min(1.4, shock / 25));
+      this.effects.majorImpact(position, Math.min(1.4, shock / 25), {
+        section: part.name,
+        surface: water ? 'Water' : contact.surface ?? 'Ground',
+        speed: (contact.velocity ?? vec(part.physics.body.linvel())).length(),
+      });
     }
-    if (!water && (part.role === 'engine' || part.role === 'wing') && part.health < .51) part.burning = true;
-    if (part.health < .20 && part !== this.root) this.detach(part);
-    if (!water && damage > .94 && (part.role === 'engine' || part.role === 'wing')) {
-      part.burning = true;
-      if (!part.flashed) {
-        part.flashed = true;
-        this.effects.blast(position, Math.min(1.23, .45 + damage * .22));
+    if (attached && damage > .40 && part.role !== 'gear') {
+      const visited = new Set([part]);
+      let frontier = [part];
+      // Each neighboring section receives a smaller share of the game's damage score.
+      for (const [hop, fraction] of [[1, .47], [2, .30], [3, .16]]) {
+        const next = [];
+        for (const item of frontier) {
+          for (const neighbor of [item.parent, ...item.children]) {
+            if (!neighbor?.attached || visited.has(neighbor)) continue;
+            visited.add(neighbor);
+            next.push(neighbor);
+            this.stressWaves.push({ part: neighbor, score: damage * fraction, time: time + hop * .078, water, from: item });
+          }
+        }
+        frontier = next;
       }
     }
-    if (this.root.health < .26) this.wrecked = true;
+  }
+
+  damagePart(part, damage, point, time, water) {
+    part.health = clamp(part.health - damage, 0, 1);
+    if (part.role !== 'gear') setBuckle(part, point, damage * (part.id === 'nose' ? .58 : .41));
+    if (damage >= .31 && part.sheds < 2 && part.role !== 'gear') {
+      this.debris.shed(part, point, clamp(damage, 0, 1), time, water);
+      part.sheds++;
+    }
+    if (!water && (part.role === 'engine' || part.role === 'wing') && part.health < .48) {
+      part.burning = true;
+      if (damage > .94 && !part.flashed) {
+        part.flashed = true;
+        this.effects.blast(point, Math.min(.97, .36 + damage * .18));
+      }
+    }
+    if (part.health < .23 && part !== this.root && part.releaseAt === undefined) {
+      part.releaseAt = time + (part.role === 'body' ? .24 : .13);
+    }
+    if (this.root.health < .27) this.wrecked = true;
   }
 
   structure(dt, load, time, environment) {
+    this.stressWaves = this.stressWaves.filter((wave) => {
+      if (wave.time > time) return true;
+      if (wave.part.attached) {
+        const location = vec(wave.part.physics.body.worldCom()).lerp(vec(wave.from.physics.body.worldCom()), .30);
+        this.damagePart(wave.part, wave.score, location, time, wave.water);
+      }
+      return false;
+    });
+    this.debris.tick(time);
     for (const part of this.parts) {
+      advanceBuckle(part, dt);
+      if (part.releaseAt !== undefined && time >= part.releaseAt) {
+        this.detach(part);
+        part.releaseAt = undefined;
+      }
       const p = vec(part.physics.body.translation());
       if (part.attached && part !== this.root && !this.wrecked) {
         const localLoad = part.aeroLoad / (part.mass * GRAVITY);
@@ -288,7 +342,7 @@ class Aircraft {
         part.stress = clamp(part.stress + (stress - .20) * dt, 0, 10);
         if (part.stress > .22) {
           part.health = clamp(part.health - part.stress * dt * .64, 0, 1);
-          part.deformation = Math.max(part.deformation, .12 * (1 - part.health));
+          if (part.stress > .68) setBuckle(part, p.clone().add(new Vector3(0, -part.size.y, 0)), dt * .38);
           if (part.health < .24) this.detach(part);
         }
       }
@@ -311,13 +365,13 @@ class Aircraft {
     }
   }
 
-  sync(dt, command, cockpit, rpm) {
+  sync(dt, cockpit, rpm) {
+    this.debris.sync();
     for (const part of this.parts) {
       const body = part.physics.body;
       part.node.position.copy(vec(body.translation()));
       part.node.quaternion.copy(orientation(body));
-      const chop = part.deformation;
-      part.node.scale.set(1 - chop * .38, 1 - chop * .7, 1 - chop);
+      drawBuckle(part);
       part.node.visible = !(cockpit && part.attached && (part.id === 'nose' || part.id === 'canopy' || part.id === 'forward' || part.id === 'seat'))
         && !(part.role === 'gear' && part.attached && this.gear < .075);
       if (part.health < .999) {
@@ -330,7 +384,7 @@ class Aircraft {
         const side = part.offset.x < 0 ? -1 : 1;
         if (name.includes('flap')) link.rotation.x = -this.flaps * .66;
         if (name.includes('spoiler')) link.rotation.x = this.airbrake * .96;
-        if (name.includes('aileron')) link.rotation.x = side * command.roll * .42;
+        if (name.includes('aileron')) link.rotation.x = side * this.aileron * .42;
         if (name.includes('elevator')) link.rotation.x = -this.elevator * .36;
         if (name.includes('rudder')) link.rotation.y = -this.rudder * .38;
         if (name.includes('strut')) {

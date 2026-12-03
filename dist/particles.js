@@ -112,7 +112,30 @@ export class FlightParticles {
     }
   }
 
-  majorImpact(position, strength) { this.onMajor(position.clone(), strength); }
+  majorImpact(position, strength, details) { this.onMajor(position.clone(), strength, details); }
+
+  waterEntry(position, velocity, strength) {
+    this.audio.impact(strength, 'water');
+    const direction = velocity.clone().multiplyScalar(.24);
+    direction.y = 9 + strength * 18;
+    for (let i = 0; i < 24 + strength * 112; i++) {
+      const mist = i % 4 === 0;
+      this.emit(mist ? 'vapor' : 'spray', position, direction, {
+        spread: 7 + 17 * strength, life: mist ? 3 : 1.4 + strength * .29,
+        size: (mist ? 2.3 : 1.03) + strength * 1.32, growth: mist ? 7.2 : 2.2,
+        gravity: mist ? -4.2 : -20, opacity: mist ? .50 : .84,
+      });
+    }
+  }
+
+  waterWake(position, velocity, strength) {
+    const drift = velocity.clone().multiplyScalar(.12);
+    drift.y = .25;
+    for (let i = 0; i < 5; i++) {
+      this.emit('spray', position, drift, { spread: 1.3, life: 1.08, size: .35 + strength * 1.9,
+        growth: 2.4, gravity: -.7, opacity: .38 });
+    }
+  }
 
   blast(position, strength) {
     this.audio.impact(strength, 'blast');

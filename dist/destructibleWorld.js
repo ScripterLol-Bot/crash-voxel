@@ -1,10 +1,12 @@
 import {
-  BoxGeometry, BufferAttribute, BufferGeometry, Color, CylinderGeometry, DataTexture,
-  InstancedMesh, MathUtils, Matrix4, Mesh, MeshBasicMaterial, MeshStandardMaterial,
+  BoxGeometry, BufferAttribute, BufferGeometry, Color, CylinderGeometry, DataTexture, IcosahedronGeometry,
+  InstancedMesh, MathUtils, Matrix4, Mesh, MeshStandardMaterial,
   LinearMipmapLinearFilter, PlaneGeometry, Quaternion, RepeatWrapping, RGBAFormat,
   ShaderMaterial, SRGBColorSpace, Vector3,
 } from 'three';
 import { GRAVITY, RAPIER, orientation, vec } from './physics.js';
+import { FIELD_LEVEL, buildHarborAirport, ribbon } from './airfield.js';
+import { SceneryDamage } from './sceneryDamage.js';
 
 const { clamp, lerp } = MathUtils;
 const HALF = 9200;
@@ -43,34 +45,45 @@ const valley = (z) => 276 * Math.sin(z * .0011) + 135 * Math.sin(z * .00232);
 function terrainHeight(map, x, z) {
   if (map === 'coast') {
     const shore = coastLine(z) - x;
-    const elevation = lerp(-33, 8 + 82 * fbm(x * .001, z * .001), smooth(-100, 290, shore));
-    const runway = (1 - smooth(205, 444, Math.abs(x + 98))) * (1 - smooth(1830, 2210, Math.abs(z)));
-    const facilities = (1 - smooth(280, 440, Math.abs(x + 565))) * (1 - smooth(1040, 1600, Math.abs(z)));
-    return lerp(lerp(elevation, 9 + 2 * fbm(x * .013, z * .011), facilities), 6, runway);
+    const depth = lerp(-130, -10, smooth(-465, -24, shore));
+    const inland = 5 + 106 * fbm(x * .0008, z * .0008);
+    const elevation = lerp(depth, inland, smooth(-29, 245, shore));
+    const graded = (1 - smooth(487, 672, Math.abs(x + 400))) * (1 - smooth(2090, 2370, Math.abs(z)));
+    return lerp(elevation, FIELD_LEVEL, graded);
   }
   if (map === 'city') {
     const shoreline = Math.abs(x - river(z));
-    return lerp(-26, 8 + 9 * fbm(x * .003, z * .003), smooth(185, 311, shoreline));
+    const streets = lerp(12.25, 8 + 16 * fbm(x * .002, z * .002), smooth(2200, 4100, Math.hypot(x, z)));
+    return lerp(-68, streets, smooth(194, 287, shoreline));
   }
   const distance = Math.abs(x - valley(z));
   const valleyFloor = 122 + z * .013 + 54 * fbm(x * .002, z * .002);
-  const ridge = 1 - Math.abs(2 * fbm(x * .00105, z * .00089) - 1);
-  const steepness = smooth(255, 1790, distance);
-  const peaks = (1450 * ridge ** 2.4 + 280 * noise(x * .0033, z * .0026)) * (1 + .42 * Math.sin(z * .00070 + x * .001));
-  return valleyFloor + steepness * (peaks + 220 * (1 - Math.abs(2 * noise(x * .014, z * .014) - 1)));
+  const saddle = .60 + .40 * noise(x * .00068 + 17, z * .00123 + 27);
+  const ridge = 1 - Math.abs(2 * fbm(x * .00132 + 2, z * .00106 - 4) - 1);
+  const arête = Math.sin(z * .0026 + x * .0012) * .5 + .5;
+  const sheer = smooth(145, 1250, distance);
+  const peaks = 2180 * ridge ** 3.7 * saddle + 330 * arête * noise(x * .0031, z * .0021);
+  const ravines = 97 * (1 - Math.abs(2 * noise(x * .007, z * .005) - 1));
+  return valleyFloor + sheer * (peaks + ravines) - 23 * (1 - smooth(10, 106, distance));
 }
 
 function terrainTint(map, x, y, z, slope) {
   const mottled = fbm(x / 120, z / 120);
   if (map === 'alpine') {
-    const rock = new Color('#55545d').lerp(new Color('#788898'), mottled);
-    const alpine = new Color('#34463e').lerp(rock, smooth(360, 970, y));
-    const snow = smooth(630, 1310, y) * (1 - smooth(.24, .86, slope));
-    return alpine.lerp(new Color('#e7edf3'), snow);
+    const stratum = .5 + .5 * Math.sin(y * .026 + x * .006 + z * .002 + mottled * 4);
+    const rock = new Color('#504e4b').lerp(new Color('#8b8b88'), mottled * .53 + stratum * .27);
+    const alpine = new Color('#394e35').lerp(rock, smooth(430, 980, y));
+    const snow = smooth(720 + mottled * 220, 1410, y) * (1 - smooth(.35, 1.31, slope));
+    const gravel = smooth(.41, .68, mottled) * (1 - smooth(218, 390, y));
+    return alpine.lerp(new Color('#858373'), gravel * .36).lerp(new Color('#e8edf5'), snow);
   }
   if (y < 4) return new Color('#a69973').lerp(new Color('#46534b'), smooth(-30, 3, y));
   const colors = map === 'city' ? ['#333a41', '#596366'] : ['#384735', '#697d50'];
-  return new Color(colors[0]).lerp(new Color(colors[1]), mottled);
+  const tint = new Color(colors[0]).lerp(new Color(colors[1]), mottled);
+  const patchwork = fbm(x * .00145, z * .00197);
+  if (map === 'coast') tint.lerp(new Color('#88815d'), smooth(.40, .66, patchwork) * .65);
+  if (map === 'city') tint.lerp(new Color('#536044'), smooth(1300, 2600, Math.hypot(x, z)) * (.64 + mottled * .35));
+  return tint;
 }
 
 function terrainMaps() {
@@ -105,7 +118,7 @@ function terrainMaps() {
 
 const waterShader = {
   uniforms: { time: { value: 0 }, sun: { value: new Vector3(.6, .4, -.4).normalize() },
-    tint: { value: new Color('#236082') } },
+    tint: { value: new Color('#236082') }, haze: { value: new Color('#b7c8cf') } },
   vertexShader: `
     uniform float time;
     varying vec3 surfacePoint;
@@ -117,17 +130,28 @@ const waterShader = {
       gl_Position=projectionMatrix*viewMatrix*p;
     }`,
   fragmentShader: `
-    uniform float time; uniform vec3 sun; uniform vec3 tint;
+    uniform float time; uniform vec3 sun; uniform vec3 tint; uniform vec3 haze;
     varying vec3 surfacePoint;
+    float waveHash(vec2 p){return fract(sin(dot(p,vec2(41.5,207.3)))*32421.751);}
+    float noise(vec2 p){
+      vec2 i=floor(p), f=fract(p); f=f*f*(3.-2.*f);
+      return mix(mix(waveHash(i),waveHash(i+vec2(1.,0.)),f.x),mix(waveHash(i+vec2(0.,1.)),waveHash(i+1.),f.x),f.y);
+    }
     void main(){
       vec3 p=surfacePoint;
-      float a=p.x*.055+p.z*.025+time*1.65, b=p.z*.13-p.x*.021-time*2.6;
-      vec3 n=normalize(vec3(-.11*cos(a)-.045*sin(p.x*.71+time*3.),1.,-.10*cos(b)-.033*sin(p.z*.92-time*3.8)));
+      float bands=noise(p.xz*.018+vec2(time*.06,0.));
+      float a=p.x*.073+p.z*.047+time*1.6+bands*4.2;
+      float b=p.z*.156-p.x*.069-time*2.1+bands*3.;
+      float c=p.x*.72+p.z*.37+time*3.2+noise(p.zx*.090)*3.;
+      float d=p.x*.35-p.z*.84-time*2.8;
+      vec3 n=normalize(vec3(-.051*cos(a)-.029*cos(c)-.013*cos(d),1.,-.038*cos(b)-.018*cos(c)+.043*cos(d)));
       vec3 eye=normalize(cameraPosition-p);
       float fresnel=pow(1.-max(0.,dot(n,eye)),4.0);
-      float highlight=pow(max(0.,dot(reflect(-sun,n),eye)),76.);
-      float ripples=.025*sin(p.x*.62+p.z*.94+time*5.8)+.04*sin(b)*sin(a*.88);
-      vec3 water=mix(tint*.48,vec3(.34,.55,.71),fresnel*.84)+ripples+highlight*vec3(1.5,1.0,.61);
+      float highlight=pow(max(0.,dot(reflect(-sun,n),eye)),84.);
+      float wrinkles=.014*(bands-.5)+.012*sin(b)*sin(a*.88)+.011*(noise(p.xz*.16)-.5);
+      vec3 water=mix(tint*.80,vec3(.17,.32,.44),fresnel*.66)+wrinkles+highlight*vec3(1.34,.88,.53);
+      float distance=length(cameraPosition-p)*.000155;
+      water=mix(water,haze,1.-exp(-distance*distance));
       gl_FragColor=vec4(water,1.);
       #include <tonemapping_fragment>
       #include <colorspace_fragment>
@@ -135,9 +159,9 @@ const waterShader = {
 };
 
 export const spawnFor = (map) => ({
-  coast: new Vector3(-103, 300, 1980),
-  city: new Vector3(-730, 385, 1790),
-  alpine: new Vector3(0, 1010, 2550),
+  coast: new Vector3(-103, 228, 1830),
+  city: new Vector3(-810, 365, 1800),
+  alpine: new Vector3(70, 1045, 2540),
 })[map].clone();
 
 export class Environment {
@@ -149,6 +173,7 @@ export class Environment {
     this.waterContact = new Map();
     this.batches = new Map();
     this.materials = new Map();
+    this.damage = new SceneryDamage(this);
     this.makeTerrain();
     if (map !== 'alpine') this.makeWater();
     if (map === 'coast') this.makeAirport();
@@ -206,25 +231,54 @@ export class Environment {
     terrain.computeVertexNormals();
     const material = new MeshStandardMaterial({ vertexColors: true, roughness: .96, bumpScale: .72, ...terrainMaps() });
     this.prepareMaterial(material);
+    const csm = material.onBeforeCompile;
+    material.onBeforeCompile = function (shader, renderer) {
+      csm.call(this, shader, renderer);
+      shader.vertexShader = 'varying vec3 terrainPos;\n' + shader.vertexShader.replace('#include <begin_vertex>',
+        '#include <begin_vertex>\n terrainPos = position;');
+      shader.fragmentShader = 'varying vec3 terrainPos;\n' + shader.fragmentShader.replace('#include <map_fragment>', `
+        #ifdef USE_MAP
+          vec3 slopes=pow(abs(normalize(cross(dFdx(terrainPos),dFdy(terrainPos)))),vec3(5.));
+          slopes /= max(.001, slopes.x+slopes.y+slopes.z);
+          vec3 t=terrainPos/152.;
+          vec4 surfaceTexel = texture2D(map,t.zy)*slopes.x + texture2D(map,t.xz)*slopes.y + texture2D(map,t.xy)*slopes.z;
+          diffuseColor *= surfaceTexel;
+        #endif
+      `);
+    };
+    material.customProgramCacheKey = () => 'terrain-triplanar';
+    material.bumpScale = this.map === 'alpine' ? .12 : .32;
     const ground = new Mesh(terrain, material);
     ground.receiveShadow = ground.castShadow = true;
     this.scene.add(ground);
     this.physics.addFixed(RAPIER.ColliderDesc.trimesh(vertices, triangles), [0, 0, 0], { type: 'terrain' });
     this.surface = ground;
+    this.terrainGrid = { vertices, count, step };
   }
 
   makeWater() {
     const geometry = new PlaneGeometry(2 * HALF, 2 * HALF, 185, 185);
     geometry.rotateX(-Math.PI * .5);
     const material = new ShaderMaterial(waterShader);
-    material.uniforms = { time: { value: 0 }, sun: { value: this.sun.clone() }, tint: { value: new Color(this.map === 'city' ? '#1f4258' : '#22617b') } };
+    material.uniforms = { time: { value: 0 }, sun: { value: this.sun.clone() },
+      tint: { value: new Color(this.map === 'city' ? '#2f5466' : '#2f7186') },
+      haze: { value: this.scene.fog?.color.clone() ?? new Color('#b7c8cf') } };
     const water = new Mesh(geometry, material);
     water.position.y = SEA;
     this.scene.add(water);
     this.water = water;
   }
 
-  height(x, z) { return terrainHeight(this.map, x, z); }
+  height(x, z) {
+    const { vertices, count, step } = this.terrainGrid;
+    const gridX = clamp((x + HALF) / step, 0, CUTS - .00001);
+    const gridZ = clamp((z + HALF) / step, 0, CUTS - .00001);
+    const i = Math.floor(gridX), j = Math.floor(gridZ);
+    const u = gridX - i, v = gridZ - j;
+    const a = (i + j * count) * 3 + 1;
+    const aa = vertices[a], ab = vertices[a + 3], ba = vertices[a + count * 3], bb = vertices[a + (count + 1) * 3];
+    return u + v <= 1 ? aa + (ab - aa) * u + (ba - aa) * v : bb + (ba - bb) * (1 - u) + (ab - bb) * (1 - v);
+  }
 
   waterLevel(x, z) {
     return Math.sin(x * .055 + z * .025 + this.time * 1.65) * .54
@@ -236,29 +290,67 @@ export class Environment {
   buoyancy(objects, dt) {
     if (!this.water) return;
     for (const object of objects) {
-      const point = vec(object.body.translation());
-      if (point.y > 11 || this.height(point.x, point.z) > -.3) continue;
-      const level = this.waterLevel(point.x, point.z);
-      const velocity = vec(object.body.linvel());
-      const reach = clamp(object.mass ** (1 / 3) * .10, .5, 4.9);
-      const fraction = clamp((level - point.y + reach) / (reach * 2), 0, 1);
-      if (!fraction) {
-        this.waterContact.delete(object.body.handle);
+      const body = object.body;
+      const center = vec(body.worldCom());
+      if (center.y > 17 || this.height(center.x, center.z) > -.55) {
+        this.waterContact.delete(body.handle);
         continue;
       }
-      const force = velocity.clone().multiplyScalar(-object.mass * fraction * (.52 + velocity.length() * .054));
-      force.y += object.mass * GRAVITY * fraction * (object.type === 'aircraft' ? 1.13 : .65);
-      object.body.addForce(force, true);
-      object.body.addTorque(vec(object.body.angvel()).multiplyScalar(-object.mass * .87 * fraction), true);
-      const previous = this.waterContact.get(object.body.handle) ?? -10;
-      if (this.time - previous > .61 && velocity.y < -1) {
-        this.waterContact.set(object.body.handle, this.time);
-        const splash = point.clone();
-        splash.y = level;
-        const strength = clamp(velocity.length() / 30, .11, 1.2);
-        if (object.part) object.part.waterImpact = { impulse: -velocity.y * object.mass * Math.min(1, 24 * dt), splash };
-        this.effects.impact(splash, strength, 'water');
+      const velocity = vec(body.linvel());
+      const q = orientation(body);
+      const part = object.part;
+      const reach = part ? clamp(part.size.y * .42, .22, 3.5) : clamp(Math.cbrt(object.mass) * .08, .20, 3.8);
+      const axial = part ? Math.min(part.size.z * .37, 7.6) : 0;
+      const waterline = this.waterLevel(center.x, center.z);
+      const rotation = vec(body.angvel());
+      const stations = part ? [-axial, 0, axial] : [0];
+      let wet = 0, leading = null, fastest = 0;
+      for (const station of stations) {
+        const arm = new Vector3(0, 0, station).applyQuaternion(q);
+        const point = center.clone().add(arm);
+        const level = this.waterLevel(point.x, point.z);
+        const immersion = clamp((level - point.y + reach) / (reach * 2), 0, 1);
+        wet = Math.max(wet, immersion);
+        if (!immersion) continue;
+        const localVelocity = velocity.clone().add(new Vector3().crossVectors(rotation, arm));
+        const entrySpeed = Math.max(0, -localVelocity.y);
+        const mass = object.mass / stations.length;
+        const normal = mass * immersion * (GRAVITY * (part?.role === 'body' ? 1.55 : .91)
+          - localVelocity.y * (.36 + Math.min(5.3, entrySpeed * .16 + immersion * 1.5)));
+        const planing = part?.role === 'body'
+          ? Math.min(GRAVITY * .56, Math.hypot(localVelocity.x, localVelocity.z) ** 2 * .0024) * (1 - immersion) : 0;
+        const drag = (.23 + Math.min(2.6, Math.hypot(localVelocity.x, localVelocity.z) * .043)) * immersion;
+        body.addForceAtPoint(new Vector3(-localVelocity.x * mass * drag, normal + mass * planing * immersion,
+          -localVelocity.z * mass * drag), point, true);
+        if (entrySpeed >= fastest) {
+          fastest = entrySpeed;
+          leading = point;
+        }
       }
+      const previous = this.waterContact.get(body.handle) ?? { wet: 0, splashAt: -10 };
+      if (!wet) {
+        this.waterContact.delete(body.handle);
+        continue;
+      }
+      if (leading && wet > .08 && previous.wet <= .08 && this.time - previous.splashAt > .23) {
+        const surface = leading.clone();
+        surface.y = waterline;
+        const spray = object.type === 'airframe-shard' ? .13
+          : clamp(.12 + fastest * .031 + velocity.length() * .005, .15, 2.1);
+        this.effects.waterEntry(surface, velocity, spray);
+        previous.splashAt = this.time;
+        if (part && fastest > 6.4) {
+          const entry = (fastest - 5.6) * object.mass * .61;
+          part.waterImpact = { impulse: entry, splash: surface, velocity: velocity.clone() };
+        }
+      } else if (part?.role === 'body' && wet < .86 && velocity.length() > 6 && this.time - previous.splashAt > .16) {
+        const wake = center.clone();
+        wake.y = waterline;
+        this.effects.waterWake(wake, velocity, Math.min(1, velocity.length() / 31));
+        previous.splashAt = this.time;
+      }
+      previous.wet = wet;
+      this.waterContact.set(body.handle, previous);
     }
   }
 
@@ -287,219 +379,189 @@ export class Environment {
     mesh.position.set(...position);
     mesh.castShadow = mesh.receiveShadow = true;
     this.scene.add(mesh);
-    const section = { mesh, size, color, kind, load, broken: false, above: null };
+    const section = { mesh, size, color, kind, load };
     const shape = RAPIER.ColliderDesc.cuboid(...size.map((value) => value / 2));
     section.physics = this.physics.addFixed(shape, position, { type: 'section', section });
     this.sections.push(section);
     return section;
   }
 
-  fracture(section, impulse, normal, incoming) {
-    if (section.broken || impulse / Math.max(11000, section.size[0] * section.size[1] * 19) < section.load) return;
-    this.breakSection(section, incoming, normal);
-    if (section.above && !section.above.broken) {
-      section.above.collapseAt = this.time + .24 + section.size[1] * .014;
-    }
-  }
-
-  breakSection(section, incoming = new Vector3(), normal = new Vector3(0, 1, 0)) {
-    if (section.broken) return;
-    section.broken = true;
-    this.physics.remove(section.physics);
-    const position = section.mesh.position;
-    section.mesh.visible = false;
-    if (section.facade) section.facade.visible = false;
-    const [width, height, depth] = section.size;
-    const fragments = width > 38 ? 3 : 2;
-    const size = [width / fragments, height / 2, depth / 2];
-    const material = this.material(section.kind === 'glass' ? '#53606a' : section.color, 'concrete');
-    const geometry = new BoxGeometry(...size.map((value) => value * .91));
-    for (let i = 0; i < fragments; i++) {
-      for (let j = 0; j < 2; j++) {
-        for (let k = 0; k < 2; k++) {
-          const offset = new Vector3((i + .5) * size[0] - width / 2, (j - .5) * size[1], (k - .5) * size[2]);
-          const center = position.clone().add(offset);
-          const mesh = new Mesh(geometry, material);
-          mesh.position.copy(center);
-          mesh.castShadow = mesh.receiveShadow = true;
-          this.scene.add(mesh);
-          const velocity = incoming.clone().multiplyScalar(.12).addScaledVector(normal, 1.5)
-            .addScaledVector(offset.clone().normalize(), 1.5 + hash(i, k + j) * 4);
-          const object = this.physics.addDynamic({
-            position: center, velocity, mass: Math.max(24, size[0] * size[1] * size[2] * 15),
-            shape: RAPIER.ColliderDesc.cuboid(...size.map((v) => v * .45)), metadata: { type: 'fragment' },
-          });
-          object.body.setAngvel({ x: (hash(i, 2 + j) - .5) * 1.2, y: (hash(j, k) - .5) * 1.4, z: (hash(k, i) - .5) }, true);
-          this.fragments.push({ object, mesh, born: this.time });
-        }
-      }
-    }
-    this.effects.impact(position, Math.min(1.45, .46 + width / 60), 'dust');
-    if (section.kind === 'tank') this.effects.blast(position, .89);
-  }
-
-  decorateBuilding(section, seed) {
-    const { mesh, size } = section;
-    const shape = new BoxGeometry(1, 1, 1);
-    const material = new MeshBasicMaterial({ color: '#d6be90', transparent: true, opacity: .57 });
-    const rows = Math.max(2, Math.floor(size[1] / 4));
-    const columns = Math.floor(size[0] / 4.5);
-    const lights = new InstancedMesh(shape, material, rows * columns * 2);
-    let n = 0;
-    for (let row = 0; row < rows; row++) {
-      for (let column = 0; column < columns; column++) {
-        if (hash(seed + row, column + 3) < .35) continue;
-        for (const side of [-1, 1]) {
-          lights.setMatrixAt(n++, new Matrix4().compose(
-            new Vector3((column + .5) * size[0] / columns - size[0] / 2,
-              (row + .5) * size[1] / rows - size[1] / 2, side * (size[2] / 2 + .06)),
-            UNIT_ROTATION, new Vector3(2.35, 1.09, .12)));
-        }
-      }
-    }
-    lights.count = n;
-    mesh.add(lights);
-    section.facade = lights;
-  }
-
   makeCity() {
-    const facades = ['#536778', '#708497', '#46556b', '#304353', '#525d70', '#637079'];
-    for (let i = -10; i <= 10; i++) {
-      for (let j = -13; j <= 8; j++) {
-        const x = i * 171 + (hash(i, j) - .5) * 32;
-        const z = j * 165 + (hash(i + 3, j) - .5) * 36;
-        if (Math.abs(x - river(z)) < 343 || hash(i + 9, j + 79) < .14) continue;
-        const urban = 1 - smooth(550, 2110, Math.hypot(x, z + 470));
-        const width = 37 + 50 * hash(i + 3, j + 5);
-        const depth = 31 + 43 * hash(i - 2, j + 13);
-        const height = 19 + (23 + 175 * urban) * Math.pow(hash(i + 2, j + 8), 1.65);
-        const ground = this.height(x, z) - .75;
-        const color = facades[Math.floor(hash(i - 2, j + 1) * facades.length)];
-        const allFloors = Math.ceil(height / 37);
-        const sectionHeight = height / allFloors;
-        let last;
-        for (let k = 0; k < allFloors; k++) {
-          const factor = 1 - Math.pow(k / allFloors, 3) * .13;
-          const section = this.section([x, ground + (k + .5) * sectionHeight, z],
-            [width * factor, sectionHeight - .15, depth * factor], color, 'glass', 1.32);
-          if ((Math.abs(x) < 690 || Math.abs(x + 1200) < 290) && Math.abs(z) < 1250) this.decorateBuilding(section, i * 85 + j + k);
-          if (last) last.above = section;
-          last = section;
+    const facades = ['#435d70', '#717d82', '#335065', '#34404c', '#655950', '#527280', '#9b8c74', '#778891'];
+    const shrubs = new CylinderGeometry(1.6, 3.8, 6, 12);
+    const foliage = this.material('#586347');
+    for (let i = -12; i <= 12; i++) {
+      for (let j = -16; j <= 11; j++) {
+        const x = i * 142;
+        const z = j * 144;
+        const bank = Math.abs(x - river(z));
+        if (bank < 322) continue;
+        const hunt = Math.hypot(x - 210, (z + 460) * .86);
+        const core = 1 - smooth(340, 2050, hunt);
+        const ground = 12.35;
+        const plaza = hash(i + 19, j + 22) < .112;
+        this.box([x, ground, z], [117, .26, 116], plaza ? '#596b48' : '#7b7f77', 'concrete');
+        if (plaza) {
+          this.box([x, 12.7, z], [102, .20, 5.5], '#a6a394', 'concrete');
+          this.box([x, 12.7, z], [5.5, .20, 96], '#a6a394', 'concrete');
+          for (let k = 0; k < 12; k++) {
+            this.batch('city gardens', shrubs, foliage, [x + (hash(i, k + j) - .5) * 94, 15.4,
+              z + (hash(j, k + i) - .5) * 92], [1.5, 1.22, 1.5]);
+          }
+        } else {
+          const width = 33 + 42 * hash(i + 3, j + 5);
+          const depth = 31 + 36 * hash(i - 2, j + 13);
+          const tall = (18 + 151 * core) * Math.pow(hash(i + 2, j + 8), 1.33);
+          const landmark = (i === 1 && j === -5) || (i === 3 && j === -1) || (i === -3 && j === -6);
+          const height = 22 + tall + (landmark ? 114 : 0);
+          const cx = x + (hash(i, j) - .5) * 28;
+          const cz = z + (hash(i + 3, j) - .5) * 29;
+          const color = facades[Math.floor(hash(i - 2, j + 1) * facades.length)];
+          const levels = Math.ceil(height / 32);
+          const floor = height / levels;
+          let previous;
+          for (let k = 0; k < levels; k++) {
+            const taper = 1 - Math.pow(k / levels, 2.3) * (landmark ? .27 : .12);
+            const section = this.section([cx, ground + (k + .5) * floor, cz],
+              [width * taper, floor - .055, depth * taper], color, 'glass', 1.20);
+            this.damage.facade(section, Math.abs(i * 43 + j * 19 + k));
+            if (previous) previous.above = section;
+            previous = section;
+          }
+          const roof = this.section([cx, ground + height + 1.45, cz], [width * .51, 2.9, depth * .53],
+            '#535956', 'concrete', .83);
+          previous.above = roof;
+          if (landmark) {
+            this.box([cx, ground + height + 10.1, cz], [width * .15, 18.5, depth * .13], '#789198', 'glass');
+            this.box([cx, ground + height + 25.5, cz], [.78, 17, .78], '#495260', 'concrete');
+            this.box([cx, ground + height + 34.3, cz], [.89, .90, .89], '#ff6c52', 'light');
+          }
+          if (core > .30 && hash(i + 3, j + 35) > .42) {
+            this.section([x - 34, 21, z + 36], [28, 17.2, 23], '#a69886', 'concrete', .82);
+          }
         }
-        this.box([x, ground + height + 1.35, z], [width * .48, 2.6, depth * .5], '#4b535b', 'concrete');
+
+        const roadX = x + 71, roadZ = z + 72;
+        this.box([roadX, 12.46, z], [21, .22, 144], '#383f44', 'concrete');
+        this.box([x, 12.46, roadZ], [142, .22, 21], '#383f44', 'concrete');
+        for (const n of [-47, -24, 0, 24, 47]) {
+          this.box([roadX, 12.58, z + n], [.27, .03, 11], '#bfaa72', 'concrete');
+          this.box([x + n, 12.58, roadZ], [11, .03, .27], '#bfaa72', 'concrete');
+        }
+        if (core > .32 && j % 2 === 0) {
+          this.box([roadX - 12, 17, roadZ - 14], [.40, 8.5, .40], '#68747b', 'concrete');
+          this.box([roadX - 9, 20.98, roadZ - 14], [5.6, .37, .47], '#f2cc92', 'light');
+        }
       }
     }
-    for (let i = -10; i <= 12; i++) {
-      const x = i * 171 + 83;
-      this.box([x, 12.1, -310], [13, .4, 3790], '#282e34', 'concrete');
-    }
-    for (const z of [580, -990]) {
-      const middle = river(z);
+    for (const z0 of [605, -1150]) {
+      const middle = river(z0);
       for (let i = -7; i <= 7; i++) {
-        const x = middle + i * 58;
-        this.section([x, 25, z], [57, 5, 25], '#545968', 'concrete', 1.55);
-        if (i % 3 === 0) this.section([x, 5, z], [9, 36, 9], '#71767c', 'concrete', 1.4);
-        this.box([x, 28.2, z], [25, .13, .45], '#e2c275', 'concrete');
+        const x = middle + i * 59;
+        this.section([x, 26, z0], [58.6, 4.8, 25], '#57606a', 'concrete', 1.25);
+        this.box([x, 28.54, z0], [58, .14, .36], '#d8bf80', 'concrete');
+        for (const side of [-1, 1]) this.box([x, 29, z0 + side * 12.2], [59, 1, .42], '#9e9d92', 'concrete');
+        if (i % 3 === 0) this.section([x, 3.2, z0], [8.3, 42, 7.7], '#6d7f85', 'concrete', 1.08);
+      }
+      for (const side of [-1, 1]) {
+        const x = middle + side * 143;
+        const column = this.section([x, 37, z0], [9.5, 69, 33], '#9eacae', 'concrete', 1.10);
+        column.above = this.section([x, 73.5, z0], [13, 3.6, 38], '#d3d6c9', 'concrete', .86);
+        for (const rail of [-12.8, 12.8]) {
+          for (let i = 1; i <= 4; i++) {
+            const low = x - side * 32 * i;
+            const midpoint = (low + x) / 2;
+            const rise = 41 - i * 5;
+            const length = Math.hypot(low - x, rise);
+            const angle = -Math.atan2(x - low, rise);
+            this.batch('stays', this.sceneryBox ??= new BoxGeometry(1, 1, 1), this.material('#b8c4c4'),
+              [midpoint, 29 + rise / 2, z0 + rail], [.37, length, .35],
+              new Quaternion().setFromAxisAngle(new Vector3(0, 0, 1), angle));
+          }
+        }
+      }
+    }
+    for (let z = -2350; z <= 1720; z += 53) {
+      for (const side of [-1, 1]) {
+        const x = river(z) + side * 303;
+        this.box([x, 11.99, z], [15, 1.6, 54], '#8f958c', 'concrete');
+        if (z % 5 < 2) this.box([x, 16.1, z], [.22, 7, .22], '#485b67', 'concrete');
       }
     }
   }
 
   makeAirport() {
-    const x = -103;
-    const runway = 3100;
-    this.box([x, 6.8, 0], [77, 1.4, runway], '#323740', 'concrete');
-    this.physics.addFixed(RAPIER.ColliderDesc.cuboid(38.5, .70, runway / 2), [x, 6.8, 0], { type: 'terrain' });
-    for (const side of [-1, 1]) {
-      this.box([x + side * 34, 7.56, 0], [.62, .035, runway - 35], '#d1dce1', 'concrete');
-      for (let i = 0; i < 65; i++) {
-        this.box([x + side * 40, 7.78, 1530 - i * 47.5], [.72, .40, .72], i < 4 || i > 61 ? '#ff696c' : '#e1ecff', 'light');
-      }
-      for (let i = 0; i < 10; i++) {
-        this.box([x, 7.56, side * (437 + i * 102)], [1.9, .04, 27], '#e5e5de', 'concrete');
-        this.box([x + (i - 4.5) * 5.4, 7.57, side * 1504], [2.3, .04, 31], '#e8e8dd', 'concrete');
-        this.box([x, 7.57, side * (1585 + i * 26)], [4.8, .7, .74], i > 3 ? '#ffb86f' : '#b8dbfd', 'light');
-      }
-    }
-    for (let z = -410; z < 423; z += 103) this.box([x, 7.56, z], [1.4, .03, 27], '#dadfdc', 'concrete');
-    this.box([-309, 7, -200], [26, .66, 1680], '#323841', 'concrete');
-    const apron = [-584, 11.4, -247];
-    this.box(apron, [475, 1.2, 1030], '#646d75', 'concrete');
-    this.physics.addFixed(RAPIER.ColliderDesc.cuboid(237.5, .60, 515), apron, { type: 'terrain' });
-    for (let i = 0; i < 7; i++) {
-      const z = -670 + i * 117;
-      this.section([-650, 26, z], [112, 30, 78], i % 2 ? '#8796a2' : '#5c6c79', 'concrete', 1.2);
-      this.section([-584, 19, z], [22, 16, 53], '#738699', 'glass', .9);
-      this.box([-388, 12.05, z], [65, .035, 1.1], '#e3b960', 'concrete');
-      this.box([-435, 12.05, z], [1.1, .035, 27], '#e3b960', 'concrete');
-      this.box([-582, 41.7, z], [24, 1.4, 44], '#7d8891', 'concrete');
-      this.box([-650, 41.5, z], [92, 1.6, 58], '#9ea7a8', 'concrete');
-    }
-    const towerBase = this.section([-273, 28, -286], [18, 44, 18], '#929696', 'concrete', 1.25);
-    const towerHead = this.section([-273, 54.5, -286], [32, 9, 31], '#4d697d', 'glass', 1.05);
-    towerBase.above = towerHead;
-    towerHead.above = this.section([-273, 61, -286], [36, 3, 35], '#9da2a9', 'concrete', 1.2);
-    for (let i = 0; i < 5; i++) {
-      const p = [-624 + i * 48, 30, 597];
-      const tank = this.section(p, [29, 18, 29], '#76808a', 'tank', .61);
-      tank.mesh.geometry.dispose();
-      tank.mesh.geometry = new CylinderGeometry(14.5, 14.5, 18, 48);
-    }
-    for (let i = 0; i < 24; i++) {
-      const z = 1430 - i * 124;
-      const light = i % 4 ? '#b6d5ff' : '#e6db9e';
-      this.box([-225, 8, z], [36, .40, 71], '#4b5154', 'concrete');
-      this.box([-225, 8.24, z], [1.0, .075, 58], '#a28e4a', 'concrete');
-      this.box([-243, 8.36, z - 24], [.52, .53, .52], light, 'light');
-      this.box([-207, 8.36, z + 24], [.52, .53, .52], light, 'light');
-    }
-    for (const z of [917, 505, -72, -460, -815, -1290]) {
-      this.box([-217, 7.56, z], [185, .33, 24], '#444c50', 'concrete');
-      this.box([-216, 7.76, z], [180, .04, .77], '#bb9a52', 'concrete');
-    }
-    const trees = new CylinderGeometry(1.2, 3.8, 1, 12);
-    const shrub = this.material('#213b32');
-    for (let i = 0; i < 890; i++) {
-      const x = -3100 + 4100 * hash(i + 1, 39);
-      const z = (hash(i, 104) - .5) * 7700;
+    buildHarborAirport(this, hash, coastLine);
+    const tree = new CylinderGeometry(1.1, 3.7, 1, 12);
+    const scrub = this.material('#455b3e');
+    for (let i = 0; i < 2100; i++) {
+      const x = -3600 + hash(i + 1, 39) * 4400;
+      const z = (hash(i, 104) - .5) * 7800;
       const y = this.height(x, z);
-      if (y < 14 || x > coastLine(z) - 90 || (Math.abs(x + 340) < 600 && Math.abs(z) < 1880)) continue;
-      const wide = .62 + hash(i, 47) * 1.22;
-      const high = 4 + hash(i, 83) * 9.5;
-      this.batch('shore trees', trees, shrub, [x, y + high * .37, z], [wide, high, wide]);
+      if (y < 14 || x > coastLine(z) - 78 || (x > -900 && x < 140 && Math.abs(z) < 2210)) continue;
+      const wide = .6 + hash(i, 47) * 1.2;
+      const high = 5 + hash(i, 83) * 13;
+      this.batch('shore woods', tree, scrub, [x, y + high * .39, z], [wide, high, wide]);
     }
   }
 
   makeAlpine() {
-    const tree = new CylinderGeometry(.12, .5, 1, 9);
-    const green = this.material('#34473f');
-    const diamond = new CylinderGeometry(.12, .5, 1, 6);
-    const stone = this.material('#737982');
-    for (let i = 0; i < 1120; i++) {
-      const z = (hash(i, 88) - .5) * 7500;
-      const x = (hash(i, 21) - .5) * 6900;
+    const pole = new CylinderGeometry(.21, .33, 1, 9);
+    const crown = new CylinderGeometry(.025, .5, 1, 14);
+    const stone = new IcosahedronGeometry(1, 1);
+    const foliage = ['#213f36', '#2a483b', '#385240'].map((color) => this.material(color));
+    const rock = ['#777872', '#686f71', '#8d8e82'].map((color) => this.material(color));
+    const trunk = this.material('#515045');
+    for (let i = 0; i < 5200; i++) {
+      const z = (hash(i, 88) - .5) * 9700;
+      const slopeDistance = 150 + hash(i, 21) ** 1.52 * 3170;
+      const x = valley(z) + (i % 2 ? -1 : 1) * slopeDistance;
       const y = this.height(x, z);
-      if (y < 580 && y > 130 && Math.abs(x - valley(z)) > 240) {
-        const tall = 9 + hash(i, 2) * 18;
-        this.batch('fir', tree, green, [x, y + tall * .34, z], [tall * .47, tall, tall * .47]);
-      } else if (y > 740 && hash(i, 19) > .48) {
-        const size = 4 + hash(i, 91) * 25;
-        this.batch('rock', diamond, stone, [x, y, z], [size * 1.2, size * 1.3, size]);
+      if (y < 740 && hash(i, 67) > .21 + .38 * fbm(x / 480, z / 420)) {
+        const tall = 7 + hash(i, 2) * 19;
+        const color = i % foliage.length;
+        this.batch('spruce-trunk', pole, trunk, [x, y + tall * .39, z], [tall * .08, tall * .8, tall * .08]);
+        for (let k = 0; k < 3; k++) {
+          const width = tall * (.55 - k * .12);
+          this.batch('spruce-' + color, crown, foliage[color], [x, y + tall * (.34 + k * .21), z], [width, tall * .54, width]);
+        }
+      } else if (y > 515 && hash(i, 19) > .51) {
+        const size = 4 + hash(i, 91) * 22;
+        const color = i % rock.length;
+        this.batch('moraine-' + color, stone, rock[color], [x, y - size * .43, z], [size * 1.46, size * .82, size]);
       }
     }
-    for (let i = 0; i < 7; i++) {
-      const z = -502 + i * 48, x = valley(z) - 151;
-      this.section([x, this.height(x, z) + 5.5, z], [15, 11, 21], '#6d5850', 'concrete', .6);
+    const riverPoints = [];
+    const road = [];
+    for (let z = -4450; z < 4450; z += 23) {
+      const x = valley(z);
+      riverPoints.push(new Vector3(x, this.height(x, z) + 1.35, z));
+      const roadX = x - 108 - 15 * Math.sin(z * .0015);
+      road.push(new Vector3(roadX, this.height(roadX, z) + 1.56, z));
+    }
+    ribbon(this, riverPoints, 63, this.material('#3e7781', 'glass'), { surfaceLift: 1.41 });
+    ribbon(this, road, 8, this.material('#7d7867'), { surfaceLift: 1.32 });
+    for (let i = 0; i < 17; i++) {
+      const z = -685 + i * 38;
+      const x = valley(z) - 154 - hash(i, 10) * 42;
+      const base = this.section([x, this.height(x, z) + 4.2, z], [14, 8.4, 20], i % 2 ? '#a3987c' : '#665347', 'concrete', .56);
+      this.box([x, base.mesh.position.y + 5.3, z], [15, 2.25, 21], '#495252', 'concrete');
+      this.box([x + 7.14, base.mesh.position.y + .45, z], [.18, 1.9, 5.2], '#eadabb', 'light');
     }
   }
 
   update(dt) {
     this.time += dt;
     if (this.water) this.water.material.uniforms.time.value = this.time;
-    for (const section of this.sections) {
-      if (!section.broken && section.collapseAt && this.time >= section.collapseAt) {
-        this.breakSection(section);
-        if (section.above && !section.above.broken) section.above.collapseAt = this.time + .39;
-      }
+    this.damage.update(this.time);
+    if (this.fragments.length > 72) {
+      this.fragments = this.fragments.filter(({ object, mesh, born }) => {
+        if (this.time - born < 35 || (this.time - born < 64 && !object.body.isSleeping())) return true;
+        this.physics.remove(object);
+        this.scene.remove(mesh);
+        mesh.geometry.dispose();
+        return false;
+      });
     }
     for (const { mesh, object } of this.fragments) {
       if (object.body.isSleeping()) continue;

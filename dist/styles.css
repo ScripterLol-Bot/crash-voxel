@@ -141,6 +141,29 @@ input[type="checkbox"],input[type="range"]{accent-color:var(--orange)}
 .cockpit-frame i:nth-child(2){right:0;transform:scaleX(-1)}
 .flight-toolbar,.flight-readouts,.flight-alert,.structure,.configuration,.touch-controls,.attitude{z-index:1}
 .flight-alert{position:absolute;top:25%;left:50%;transform:translateX(-50%);background:#221919df;border:1px solid #ffb06e;border-radius:5px;padding:5px 14px;color:#ffbf94;font:700 21px var(--display);letter-spacing:.11em;white-space:nowrap}
+.report-status,.report-reopen{position:absolute;z-index:2;left:50%;bottom:max(25px,env(safe-area-inset-bottom));transform:translateX(-50%);white-space:nowrap;background:#111a24e8;border:1px solid #f5a46caa;border-radius:6px;color:#ffddbd;font:500 12px var(--mono);padding:9px 12px}
+.report-reopen{display:flex;align-items:center;gap:7px}
+.report-reopen svg{width:15px;height:15px}
+.impact-dialog{width:min(590px,calc(100% - 30px));max-height:calc(100dvh - 28px);padding:23px 25px 21px;background:linear-gradient(160deg,#1b2531,#101720 68%);border-color:#53606c;border-top:2px solid #ff9c5f}
+.impact-dialog .impact-header{padding-bottom:15px;margin-bottom:17px}
+.impact-header h2{font:700 clamp(38px,7vw,53px)/.99 var(--display);margin:6px 0 4px}
+.impact-header p,.impact-section>p{color:#bdc7d5;font-size:14px}
+.impact-section+.impact-section{margin-top:17px}
+.impact-section-head{display:flex;align-items:center;justify-content:space-between;gap:7px}
+.impact-section h3{font-size:24px}
+.impact-label{color:#d0ab8c;font:500 10px var(--mono);letter-spacing:.07em;text-align:right}
+.impact-counts{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:11px}
+.impact-count{min-width:0;display:grid;gap:3px;padding:10px 12px;background:#202a37;border:1px solid #374352;border-top:2px solid currentColor;border-radius:5px}
+.impact-count span{color:#e1e7ef;font-size:13px}
+.impact-count strong{font:600 clamp(24px,6vw,36px)/1.1 var(--mono)}
+.impact-count.safe{color:#91dec5}.impact-count.injured{color:#ffc37d}.impact-count.deceased{color:#f3a2a0}
+.impact-data dl{grid-template-columns:1.26fr 1fr;gap:7px;margin:6px 0 0}
+.impact-data dl>div{background:#141d28;border:1px solid #303b47;border-radius:5px;padding:6px 9px}
+.impact-data dt{color:#9faebf;font-size:12px}.impact-data dd{font-size:14px;font-weight:600}
+.impact-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:19px}
+.impact-actions button{min-height:42px}
+.report-secondary{background:#222d39;border:1px solid #445063;border-radius:5px;padding:6px 11px;font-weight:600;color:#e7edf5}
+@media(max-width:590px){.impact-dialog{padding:15px}.report-status,.report-reopen{bottom:51px}.impact-count{padding:8px 7px}.impact-label{font-size:9px}}
 .structure{position:absolute;right:14px;top:120px;background:#101923df;border:1px solid #a5c2db76;border-radius:6px;padding:7px 9px;width:min(233px,37vw);max-height:52vh;overflow:auto;backdrop-filter:blur(8px);font:500 10px var(--mono);touch-action:pan-y}
 .structure summary{cursor:pointer;color:#d7e4ef;list-style-position:inside}
 .structure summary b{float:right;color:#ffb789}

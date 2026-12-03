@@ -120,6 +120,63 @@ def wing(name, sections, parent, skin, vertical=False, thickness=.13):
     return mesh(name, vertices, faces, [skin], parent)
 
 
+def tube_between(name, parent, start, end, radius, mat, sides=12):
+    delta = Vector(end) - Vector(start)
+    bpy.ops.mesh.primitive_cylinder_add(vertices=sides, radius=radius, depth=delta.length)
+    obj = bpy.context.object
+    obj.name = name
+    obj.parent = parent
+    obj.location = (Vector(start) + Vector(end)) / 2
+    obj.rotation_euler = delta.to_track_quat("Z", "Y").to_euler()
+    obj.data.materials.append(mat)
+    for face in obj.data.polygons:
+        face.use_smooth = len(face.vertices) == 4
+    return obj
+
+
+def detail_shell(spec, parts, profiles, paint, accent, glass, metal):
+    radius, length = spec["radius"], spec["length"]
+    for name, knots in profiles[:-1]:
+        part = parts[name]
+        for t in (-.245, -.155, .116, .276):
+            if not knots[0][0] <= t < knots[-1][0]:
+                continue
+            a, b = next((a, b) for a, b in zip(knots, knots[1:]) if a[0] <= t < b[0])
+            f = (t - a[0]) / (b[0] - a[0])
+            ring = (a[1] + (b[1] - a[1]) * f) * radius
+            y = t * length - part.location.y
+            for side in (-1, 1):
+                if spec["id"] == "vortex":
+                    oval("Chine panel", part, (side * ring * .91, y, .10 * radius),
+                         (.16 * radius, .61 * radius, .12 * radius), paint)
+                    continue
+                corners = [(side * ring * math.cos(angle) * 1.016, y + dy, ring * math.sin(angle))
+                           for angle, dy in ((-.26, -.23 * radius), (-.26, .23 * radius),
+                                            (.46, .23 * radius), (.46, -.23 * radius))]
+                for p, q in zip(corners, corners[1:] + corners[:1]):
+                    tube_between("Door outline", part, p, q, .009 * radius, metal, 8)
+                oval("Door handle", part, (side * ring * 1.014, y - radius * .12, .075 * radius),
+                     (.018 * radius, .068 * radius, .024 * radius), accent)
+    if spec["id"] != "vortex":
+        parent = parts["nose"]
+        rings = profiles[-1][1]
+        for side in (-1, 1):
+            for start in (1, 2):
+                corners = []
+                for i, angle in ((start, .48), (start, 1.18), (start + 1, 1.22), (start + 1, .57)):
+                    y, r, z = rings[i]
+                    corners.append((side * radius * (r * math.cos(angle) + .022),
+                                    y * length - parent.location.y, radius * (z + r * math.sin(angle) + .024)))
+                if side > 0:
+                    corners.reverse()
+                mesh("Windshield glazing", corners, [(0, 1, 2, 3)], [glass], parent)
+                for p, q in zip(corners, corners[1:] + corners[:1]):
+                    tube_between("Windshield mullion", parent, p, q, radius * .012, paint, 8)
+    forward = parts["forward"]
+    tube_between("Dorsal aerial", forward, (0, -.55 * radius, .83 * radius),
+                 (0, -.89 * radius, 1.19 * radius), .022 * radius, metal)
+
+
 def build_aircraft(spec):
     radius, length, span = (spec[k] for k in ("radius", "length", "span"))
     is_jet = spec["id"] == "vortex"
@@ -144,6 +201,11 @@ def build_aircraft(spec):
     ]
     if is_jet:
         profiles[-1] = ("nose", [(.325, .975, 0), (.36, .78, -.03), (.4, .60, -.07), (.448, .35, -.10), (.49, .11, -.13), (.514, .015, -.14)])
+    if spec["id"] == "titan":
+        profiles[0] = ("aft", [(-.50, .23, .57), (-.465, .47, .45), (-.422, .72, .31),
+                               (-.376, .89, .15), (-.326, .98, .04), (-.28, 1, 0)])
+        profiles[-1] = ("nose", [(.325, .975, 0), (.36, .958, -.012), (.397, .877, -.07),
+                                  (.434, .716, -.15), (.462, .51, -.23), (.488, .25, -.25), (.50, .02, -.25)])
     parts = {}
     for name, rings in profiles:
         origin = 0 if name == "center" else length * (rings[0][0] + rings[-1][0]) / 2
@@ -161,15 +223,8 @@ def build_aircraft(spec):
                 for sign in (-1, 1):
                     oval("Cabin porthole", part, (sign * radius * .963, y * length - origin, radius * .30),
                          (.052 * radius, .093 * radius, .097 * radius), glass)
-    nose = parts["nose"]
-    if not is_jet:
-        for side in (-1, 1):
-            for i in range(3):
-                window = oval("Flight deck pane", nose,
-                              (side * radius * (.38 + i * .228), (.438 - i * .034) * length - nose.location.y,
-                               radius * (.53 + i * .14)), (.25 * radius, .30 * radius, .059 * radius), glass)
-                window.rotation_euler = (side * -.16, side * .72, side * -.28)
-    else:
+    detail_shell(spec, parts, profiles, skin, stripe, glass, steel)
+    if is_jet:
         canopy = group("P_canopy", main, (0, length * .174, radius * .64))
         oval("Bubble canopy", canopy, (0, 0, 0), (radius * .73, length * .105, radius * .58), glass)
         oval("Canopy spine", canopy, (0, -.19 * length / 5, -.05), (radius * .76, length * .065, radius * .37), steel)
@@ -196,6 +251,13 @@ def build_aircraft(spec):
               (side * span * .422 - out_x, wing_le - sweep * .82 - out_y, root * .37, wing_y + .43 * radius - out_z),
               (side * span * .50 - out_x, wing_le - sweep - out_y, tip, wing_y + .59 * radius - out_z)],
              outer, skin, thickness=.067)
+        if spec["id"] == "atlas":
+            wing("Raked winglet", [(wing_y + .57 * radius - out_z, wing_le - sweep - out_y, tip, side * span * .50 - out_x),
+                 (wing_y + 1.22 * radius - out_z, wing_le - sweep - out_y - tip * .60, tip * .32,
+                  side * span * .51 - out_x)], outer, stripe, True, .069)
+        if spec["id"] == "kestrel":
+            tube_between("Wing brace", inner_part, (side * radius * .84 - inner_center, -root * .4, -radius * 1.13),
+                         (side * inner_span * .91 - inner_center, -root * .31, .02), radius * .056, steel)
         flap = group("A_flap_" + label, inner_part, (side * (radius * .9) - inner_center, wing_le - root * .79, -.036 * radius))
         wing("Slotted flap", [(0, 0, root * .22, 0), (side * (inner_span - radius * .98), root * .24, root * .12, .19 * radius)], flap, belly, thickness=.076)
         spoiler = group("A_spoiler_" + label, inner_part, (side * radius * 1.63 - inner_center, -root * .066, radius * .15))
@@ -232,6 +294,11 @@ def build_aircraft(spec):
                  (el * .26, er * 1.01, er * .98, 0), (el * .46, er * .92, er * .92, 0),
                  (el * .51, er * .80, er * .80, 0), (el * .42, er * .73, er * .73, 0),
                  (el * .04, er * .68, er * .68, 0)], engine, [skin], count=56, caps=False)
+            loft("Intake metallic rim", [(el * .469, er * .908, er * .908, 0),
+                 (el * .506, er * .837, er * .837, 0), (el * .504, er * .782, er * .782, 0),
+                 (el * .452, er * .739, er * .739, 0)], engine, [steel], count=72, caps=False)
+            loft("Exhaust sleeve", [(el * -.56, er * .638, er * .626, 0), (el * -.51, er * .69, er * .68, 0),
+                 (el * -.565, er * .53, er * .52, 0)], engine, [inner], count=56, caps=False)
             oval("Dark inlet", engine, (0, el * .075, 0), (er * .74, el * .11, er * .74), inner)
             oval("Fan spinner", engine, (0, el * .31, 0), (er * .16, el * .20, er * .16), steel)
             if not is_jet:

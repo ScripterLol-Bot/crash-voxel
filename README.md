@@ -14,7 +14,11 @@ crash-voxel/
 │   ├── physics.js
 │   ├── aerodynamics.js
 │   ├── aircraft.js
+│   ├── airframeDamage.js
+│   ├── airfield.js
 │   ├── destructibleWorld.js
+│   ├── sceneryDamage.js
+│   ├── impactReport.js
 │   ├── particles.js
 │   ├── audio.js
 │   ├── inputControls.js
@@ -67,10 +71,12 @@ The **Controls** dialog lists gamepad mappings. Tap **Touch** in the flight tool
 
 ## How the simulation works
 
-- A 120 Hz fixed step integrates gravity, aerodynamic forces, joint loads, suspension, and impacts. Lift and drag act on the wings and tail, staying asymmetric when a control surface or engine is damaged or a section detaches.
-- Each airframe has welded rigid bodies with contact- and load-driven separation. Detached pieces keep the velocity and spin they had at separation and continue to collide. Surface crumpling comes from visual mesh deformation.
-- Harbor Point has an airport, shoreline, and buoyancy forces. Glass District has sectioned buildings and bridges with physics debris. Coldfall Range uses the same terrain mesh for rendering and collision, with snowfields and a valley floor.
+- A 120 Hz fixed step integrates gravity, aerodynamic forces, joint loads, suspension, and impacts. The wings model delayed stall and recovery separately on each side, with ground effect and propeller slipstream at low speed.
+- Hard contacts deform the skin and advance a crush front through the neighboring rigid airframe sections. Loose panels and separated sections carry their velocity and spin into the debris field.
+- Harbor Point has a continuous taxiway, runway exits, stand markings, and a graded apron. Gear can settle onto the runway. Along the shoreline, buoyancy and drag build as each part enters the water, with separate splash, wake, and impact responses.
+- Glass District has lit façades, plazas, and river crossings. Small fragments chip the visible façade. Large collisions release nearby pieces in stages. Coldfall Range has a river, wooded slopes, rock bands, and snowfields.
 - Three.js renders metallic and roughness materials, cascaded shadows, procedural cloud layers, water, bloom, and four camera modes. Audio uses oscillators and filtered noise. Spoken warnings use the browser’s speech synthesis when available.
+- Ten seconds after a substantial impact, the flight recorder shows the first contact, speed, remaining airframe integrity, separated sections, and fictional occupant outcomes. Close the report to inspect the wreckage, or reopen it from the flight view.
 
 Aircraft and structural coefficients are tuned for fictional game scenarios. Rigid-body joints drive fracture, and the renderer deforms the affected meshes.
 
@@ -82,6 +88,6 @@ The game already includes the exported GLBs and roster thumbnails. To edit geome
 & 'C:/Program Files/Blender Foundation/Blender 5.3/blender.exe' --background --factory-startup --python-exit-code 1 --python tools/build_airframes.py
 ```
 
-The menu composition is available in [Figma](https://www.figma.com/design/OjJh8WuGqGfJKMIcBo2GPk?node-id=1-2).
+The [flight deck](https://www.figma.com/design/OjJh8WuGqGfJKMIcBo2GPk?node-id=1-2) and editable [impact report](https://www.figma.com/design/OjJh8WuGqGfJKMIcBo2GPk?node-id=2-8) are available in Figma.
 
 The built-in ImageGen tool supplied the menu art. The briefs were a low, front-quarter view of a fictional widebody on a rain-slick apron at dusk, and an aerial triptych of a fictional waterfront city, coastal airport, and snowy alpine range.

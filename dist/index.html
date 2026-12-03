@@ -106,6 +106,8 @@
     </div>
     <div class="cockpit-frame" aria-hidden="true"><i></i><i></i></div>
     <div class="flight-alert" id="flight-alert" role="status" hidden></div>
+    <div class="report-status" id="report-status" role="status" hidden>Impact recorded · report in <b>10</b>s</div>
+    <button class="report-reopen" id="report-reopen" type="button" hidden>View impact report <svg><use href="#i-arrow"></use></svg></button>
     <details class="structure" id="structure">
       <summary>STRUCTURAL INTEGRITY <b id="integrity-value">100%</b></summary>
       <div id="parts-list"></div>
@@ -120,6 +122,33 @@
       </div>
     </div>
   </section>
+  <dialog id="impact-dialog" class="dialog impact-dialog" aria-labelledby="impact-title">
+    <header class="impact-header">
+      <div><div class="micro orange eyebrow"><span></span> FLIGHT RECORDER</div>
+        <h2 id="impact-title">Impact analysis</h2><p id="impact-flight"></p></div>
+      <button id="impact-close" type="button" class="icon-button" aria-label="Close impact report"><svg><use href="#i-close"></use></svg></button>
+    </header>
+    <section class="impact-section" aria-labelledby="occupants-title">
+      <div class="impact-section-head"><h3 id="occupants-title">Occupant outcome</h3><span class="impact-label">FICTIONAL SCENARIO</span></div>
+      <p id="impact-survived"></p>
+      <div class="impact-counts">
+        <div class="impact-count safe"><span>Uninjured</span><strong id="outcome-safe">0</strong></div>
+        <div class="impact-count injured"><span>Injured</span><strong id="outcome-injured">0</strong></div>
+        <div class="impact-count deceased"><span>Deceased</span><strong id="outcome-deceased">0</strong></div>
+      </div>
+    </section>
+    <section class="impact-section impact-data" aria-labelledby="airframe-title">
+      <h3 id="airframe-title">Flight and airframe</h3>
+      <dl>
+        <div><dt>First contact</dt><dd id="impact-contact"></dd></div>
+        <div><dt>Speed at impact</dt><dd id="impact-speed"></dd></div>
+        <div><dt>Airframe integrity</dt><dd id="impact-integrity"></dd></div>
+        <div><dt>Sections separated</dt><dd id="impact-separated"></dd></div>
+      </dl>
+    </section>
+    <footer class="impact-actions"><button id="impact-inspect" class="report-secondary" type="button">Inspect wreckage</button>
+      <button id="impact-restart" class="primary" type="button"><svg><use href="#i-reset"></use></svg> New flight</button></footer>
+  </dialog>
   <dialog id="controls-dialog" class="dialog">
     <header><div><span class="micro orange">FLIGHT DECK</span><h2>Flight Controls</h2></div><button data-close aria-label="Close controls" class="icon-button"><svg><use href="#i-close"></use></svg></button></header>
     <div class="control-grid">
