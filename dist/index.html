@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0c0f14">
+  <title>Faultline Flight | Flight Deck</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23fe883f'/%3E%3Cpath d='M7 23 16 7l9 16-9-5z' fill='%230c0f14'/%3E%3C/svg%3E">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700;800&family=Barlow:wght@400;500;600;700;800&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="./styles.css">
+  <script type="importmap">
+    {"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.179.1/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.179.1/examples/jsm/","rapier":"https://cdn.jsdelivr.net/npm/@dimforge/rapier3d-compat@0.19.3/rapier.mjs"}}
+  </script>
+</head>
+<body>
+  <svg class="icon-defs" aria-hidden="true" xmlns="http://www.w3.org/2000/svg"><defs>
+    <symbol id="i-logo" viewBox="0 0 24 24"><path d="M2 19 12 3l10 16-10-5-10 5Zm10-5v6" /></symbol>
+    <symbol id="i-plane" viewBox="0 0 24 24"><path d="M12 3a2 2 0 0 1 2 2v5l7 5v2l-7-2v4l2 1v1l-4-1-4 1v-1l2-1v-4l-7 2v-2l7-5V5a2 2 0 0 1 2-2Z"/></symbol>
+    <symbol id="i-grid" viewBox="0 0 24 24"><rect x="4" y="4" width="6" height="6" rx="1"/><rect x="14" y="4" width="6" height="6" rx="1"/><rect x="4" y="14" width="6" height="6" rx="1"/><rect x="14" y="14" width="6" height="6" rx="1"/></symbol>
+    <symbol id="i-gamepad" viewBox="0 0 24 24"><path d="M8 7h8c3 0 4 2 5 6l1 3a2 2 0 0 1-3 2l-4-3H9l-4 3a2 2 0 0 1-3-2l1-3c1-4 2-6 5-6Zm0 2v4m-2-2h4m6-1h.01m3 2h.01"/></symbol>
+    <symbol id="i-settings" viewBox="0 0 24 24"><path d="M5 4v16m7-16v16m7-16v16M2 9h6m1 5h6m1-7h6"/></symbol>
+    <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M4 12h15m-6-6 6 6-6 6"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
+    <symbol id="i-pin" viewBox="0 0 24 24"><path d="M20 10c0 6-8 11-8 11S4 16 4 10a8 8 0 1 1 16 0Z"/><circle cx="12" cy="10" r="2.5"/></symbol>
+    <symbol id="i-wind" viewBox="0 0 24 24"><path d="M3 8h13a2 2 0 1 0-2-2M3 12h17a2 2 0 1 1-2 2M3 16h9a2 2 0 1 1-2 2"/></symbol>
+    <symbol id="i-mountain" viewBox="0 0 24 24"><path d="m2 19 7-13 5 9 3-5 5 9H2Zm5-9 2 2 2-2"/></symbol>
+    <symbol id="i-city" viewBox="0 0 24 24"><path d="M3 20h18M5 20V9h5v11m0 0V4h6v16m0 0v-9h4v9M13 7h.01m0 4h.01m0 4h.01"/></symbol>
+    <symbol id="i-runway" viewBox="0 0 24 24"><path d="M8 3h8l5 18H3L8 3Zm4 3v2m0 3v2m0 3v2"/></symbol>
+    <symbol id="i-camera" viewBox="0 0 24 24"><path d="M4 7h4l2-3h4l2 3h4v13H4z"/><circle cx="12" cy="13" r="3"/></symbol>
+    <symbol id="i-pause" viewBox="0 0 24 24"><path d="M9 5v14m6-14v14"/></symbol>
+    <symbol id="i-reset" viewBox="0 0 24 24"><path d="M3 10a9 9 0 1 1 2 8M3 4v6h6"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+    <symbol id="i-volume" viewBox="0 0 24 24"><path d="M3 9h4l5-4v14l-5-4H3Zm13-1a5 5 0 0 1 0 8m3-11a9 9 0 0 1 0 14"/></symbol>
+  </defs></svg>
+  <div id="deck">
+    <header class="bar">
+      <div class="bar-content">
+        <button class="brand" id="home" aria-label="Faultline Flight home"><span class="brand-mark"><svg><use href="#i-logo"></use></svg></span><span>FAULTLINE<span class="brand-second">FLIGHT</span></span></button>
+        <nav aria-label="Main menu" class="nav">
+          <button class="current" id="nav-flight"><svg><use href="#i-grid"></use></svg>Flight Deck</button>
+          <button id="nav-hangar"><svg><use href="#i-plane"></use></svg>Aircraft</button>
+          <button id="nav-controls"><svg><use href="#i-gamepad"></use></svg>Controls</button>
+        </nav>
+        <div class="bar-end">
+          <span class="status"><i></i> SIM READY</span>
+          <button class="icon-button" id="nav-settings" aria-label="Settings" title="Settings"><svg><use href="#i-settings"></use></svg></button>
+        </div>
+      </div>
+    </header>
+    <main class="shell">
+      <div class="page-heading">
+        <div><div class="micro orange eyebrow"><span></span> SIMULATION CONTROL</div><h1>Flight Deck</h1></div>
+        <div class="heading-detail"><svg><use href="#i-gamepad"></use></svg><span>Keyboard · Gamepad · Touch</span></div>
+      </div>
+      <div class="dashboard">
+        <section class="hero" aria-labelledby="hero-heading">
+          <div class="hero-art"></div>
+          <div class="hero-top"><span><i></i> FREE FLIGHT</span><span class="hero-marks" aria-hidden="true">＋</span></div>
+          <div class="hero-content">
+            <h2 id="hero-heading">FLIGHT<br><em>SANDBOX</em></h2>
+            <p>Choose your aircraft and environment. Fly, land, and see how your airframe holds up.</p>
+            <button type="button" class="primary" id="launch"><svg><use href="#i-plane"></use></svg> Launch Simulation <svg class="button-arrow"><use href="#i-arrow"></use></svg></button>
+          </div>
+          <div class="hero-index micro"><svg><use href="#i-pin"></use></svg> <span id="hero-location">HARBOR POINT</span></div>
+        </section>
+        <section class="hangar" id="hangar" aria-labelledby="hangar-heading">
+          <header class="panel-heading">
+            <div class="micro orange"><svg><use href="#i-plane"></use></svg> HANGAR</div>
+            <h2 id="hangar-heading">Select Aircraft</h2>
+            <p>Choose an airframe for this flight.</p>
+          </header>
+          <div id="aircraft-options" class="aircraft-options" role="group" aria-label="Aircraft"></div>
+        </section>
+      </div>
+      <section class="maps" aria-labelledby="maps-heading">
+        <header class="section-heading"><div><div class="micro orange eyebrow"><span></span> WORLD SELECT</div><h2 id="maps-heading">Environments</h2></div><span class="micro map-count">03 ENVIRONMENTS</span></header>
+        <div id="map-options" class="map-options" role="group" aria-label="Environments"></div>
+      </section>
+      <footer class="deck-footer"><span>FAULTLINE FLIGHT</span><button id="footer-controls">Flight controls <svg><use href="#i-arrow"></use></svg></button></footer>
+      <div class="launch-state" role="status" id="launch-state" hidden></div>
+    </main>
+  </div>
+  <section id="flight" class="flight" aria-label="Flight simulation" hidden>
+    <canvas id="surface" tabindex="0" aria-label="Interactive 3D flight view"></canvas>
+    <div class="flight-toolbar">
+      <button id="flight-back"><svg><use href="#i-arrow"></use></svg><span>Flight Deck</span></button>
+      <div class="flight-title"><strong id="flight-name"></strong><span id="flight-place"></span></div>
+      <button id="camera-btn" title="Change view (C)"><svg><use href="#i-camera"></use></svg><span id="camera-name">Chase</span></button>
+      <button id="slow-btn" title="Slow motion (T)" aria-pressed="false">¼×</button>
+      <button id="pause-btn" aria-label="Pause flight" title="Pause (P)" aria-pressed="false"><svg><use href="#i-pause"></use></svg></button>
+      <button id="reset-btn" aria-label="Restart flight" title="Restart (R)"><svg><use href="#i-reset"></use></svg></button>
+      <button id="touch-btn" title="Toggle touch controls" aria-pressed="false"><svg><use href="#i-gamepad"></use></svg><span>Touch</span></button>
+    </div>
+    <div class="flight-readouts" aria-label="Flight telemetry">
+      <div><span>IAS</span><strong id="airspeed">–</strong><small>KT</small></div>
+      <div><span>ALT</span><strong id="altitude">–</strong><small>FT</small></div>
+      <div><span>V/S</span><strong id="vertical">–</strong><small>FPM</small></div>
+      <div><span>LOAD</span><strong id="gforce">–</strong><small>G</small></div>
+      <div><span>THR</span><strong id="throttle">–</strong><small>%</small></div>
+    </div>
+    <div class="attitude" id="attitude" aria-label="Artificial horizon">
+      <div class="attitude-world" id="attitude-world"><div class="attitude-bg"></div><div class="ladder"><i>20</i><i>10</i><i></i><i>10</i><i>20</i></div></div>
+      <div class="attitude-reference"></div>
+    </div>
+    <div class="cockpit-frame" aria-hidden="true"><i></i><i></i></div>
+    <div class="flight-alert" id="flight-alert" role="status" hidden></div>
+    <details class="structure" id="structure">
+      <summary>STRUCTURAL INTEGRITY <b id="integrity-value">100%</b></summary>
+      <div id="parts-list"></div>
+    </details>
+    <div class="configuration" id="configuration"></div>
+    <div class="touch-controls" id="touch-controls" hidden>
+      <div class="touch-stick" id="touch-stick" aria-label="Flight stick"><div></div></div>
+      <div class="touch-actions">
+        <label>THR <input id="touch-throttle" type="range" min="0" max="100" value="65" aria-label="Throttle"></label>
+        <div><button data-flight-action="flaps">Flaps</button><button data-flight-action="gear">Gear</button><button data-flight-action="brake">Brake</button><button data-flight-action="special">Aux</button></div>
+        <div><button data-hold="yawLeft">Yaw L</button><button data-hold="yawRight">Yaw R</button><button data-hold="wheelBrake">Wheels</button></div>
+      </div>
+    </div>
+  </section>
+  <dialog id="controls-dialog" class="dialog">
+    <header><div><span class="micro orange">FLIGHT DECK</span><h2>Flight Controls</h2></div><button data-close aria-label="Close controls" class="icon-button"><svg><use href="#i-close"></use></svg></button></header>
+    <div class="control-grid">
+      <div><h3>Keyboard</h3><dl>
+        <dt>Pitch / roll</dt><dd>W S / A D or arrows</dd>
+        <dt>Yaw</dt><dd>Q / E</dd><dt>Throttle</dt><dd>Shift / Ctrl</dd>
+        <dt>Flaps / gear</dt><dd>F / G</dd><dt>Airbrake / wheels</dt><dd>B / Space</dd>
+        <dt>Camera / slow motion</dt><dd>C / T</dd><dt>Pause / restart</dt><dd>P / R</dd>
+        <dt>Canopy and seat / cargo ramp</dt><dd>J</dd>
+      </dl></div>
+      <div><h3>Mouse, gamepad & touch</h3><dl>
+        <dt>Mouse yoke</dt><dd>Drag the flight view</dd>
+        <dt>Orbit view</dt><dd>Drag to orbit, scroll to zoom</dd>
+        <dt>Gamepad</dt><dd>Left stick pitch and roll, right stick yaw, triggers throttle</dd>
+        <dt>Gamepad functions</dt><dd>Shoulders flaps / gear, A camera, X airbrake, B wheel brake, Y slow motion</dd>
+        <dt>Touch</dt><dd>Use the flight toolbar to show sticks and throttle</dd>
+      </dl></div>
+    </div>
+  </dialog>
+  <dialog id="settings-dialog" class="dialog settings-dialog">
+    <header><div><span class="micro orange">FLIGHT DECK</span><h2>Simulation Settings</h2></div><button data-close aria-label="Close settings" class="icon-button"><svg><use href="#i-close"></use></svg></button></header>
+    <label>Weather<select id="weather"><option value="clear">Clear air</option><option value="gusty">Gusts & shear</option></select></label>
+    <label>Time of day<select id="sun"><option value="golden">Golden hour</option><option value="day">Daylight</option><option value="dusk">Dusk</option></select></label>
+    <label>Automatic impact camera<input id="auto-camera" type="checkbox" checked></label>
+    <label>Flight audio<input id="sound" type="checkbox" checked></label>
+    <label>Tablet tilt<button id="tilt" type="button">Enable tilt</button></label>
+    <p id="tilt-status" role="status"></p>
+  </dialog>
+  <noscript><div class="launch-state">Enable JavaScript to load the flight deck.</div></noscript>
+  <script type="module" src="./main.js"></script>
+</body>
+</html>
