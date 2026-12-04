@@ -380,6 +380,7 @@ export async function startSimulation({ aircraft, map, options, context, returnT
 
   function aircraftContact(source, other, impulse, normalImpulse, point, normal) {
     const { craft, environment } = sortie;
+    if (source.part.retired) return;
     const contact = point ?? vec(source.body.worldCom());
     if (!point && other.type === 'terrain') contact.y = Math.max(environment.height(contact.x, contact.z), contact.y - aircraft.radius * .7);
     velocityAt(source, contact, contactVelocity).sub(velocityAt(other, contact, otherVelocity));
@@ -390,6 +391,7 @@ export async function startSimulation({ aircraft, map, options, context, returnT
     craft.hit(source.part, impulse, contact, t, false, {
       surface, velocity: source.part.entryVelocity, relative: contactVelocity, normal, normalImpulse,
       solid: other.type === 'terrain' || !!other.section, structure: !!other.section, frangible: !!other.section?.breachable,
+      terrain: other.type === 'terrain' ? environment : undefined, paved: other.type === 'terrain' && surface !== 'Ground',
     });
   }
 
@@ -474,8 +476,11 @@ export async function startSimulation({ aircraft, map, options, context, returnT
     } else if (cameraMode === 1) {
       if (impactCamera && impactLocation.distanceToSquared(position) < (length * 15) ** 2) {
         const offset = position.distanceTo(impactLocation);
-        const frameScale = (length + Math.min(offset, length * 4) * .47) * Math.max(1, .85 / camera.aspect);
-        if (breachFace && t < focusThrough) {
+        let frameScale = (length + Math.min(offset, length * 4) * .47) * Math.max(1, .85 / camera.aspect);
+        if (craft.breakup?.ground) {
+          nextAim.copy(craft.breakup.point).addScaledVector(UP, 2.6);
+          frameScale = Math.max(frameScale, environment.crater.radius * 2.5);
+        } else if (breachFace && t < focusThrough) {
           // Stay outside the wall while the aircraft occupies the opening.
           nextAim.copy(impactLocation).addScaledVector(breachFace, 1.4).addScaledVector(UP, length * .025);
         } else {
@@ -557,9 +562,9 @@ export async function startSimulation({ aircraft, map, options, context, returnT
     const wreck = cameraMode === 1 && impactLocation ? '' : 'AIRFRAME LOST · R TO RESTART';
     setAlert(building && t > 0 ? 'RESETTING FLIGHT' : paused ? 'PAUSED' : craft.wrecked ? wreck : warning);
     if (!paused && !failureDialog.open && !craft.wrecked) audio.warning(warning);
-    get('airspeed').textContent = Math.round(t ? aero.indicated : aircraft.trimSpeed * 1.94);
+    get('airspeed').textContent = craft.root.retired ? 0 : Math.round(t ? aero.indicated : aircraft.trimSpeed * 1.94);
     get('altitude').textContent = Math.round(position.y * 3.28084).toLocaleString('en-US');
-    get('vertical').textContent = Math.round(velocity.y * 196.85);
+    get('vertical').textContent = craft.root.retired ? 0 : Math.round(velocity.y * 196.85);
     get('gforce').textContent = load.toFixed(1);
     get('throttle').textContent = Math.round(command.throttle * 100);
     let integrity = 0;
@@ -605,7 +610,7 @@ export async function startSimulation({ aircraft, map, options, context, returnT
     sortie.craft.sync(elapsed, cameraMode === 2, sortie.aero.rpm);
     trackCamera(dt);
     sortie.craft.retireSmallDebris(t, camera.position);
-    sortie.craft.debris.pool.sync(t, camera.position);
+    sortie.craft.debris.pool.sync(t, camera.position, sortie.environment.crater);
     sortie.environment.sync(camera.position, elapsed);
     sortie.light.update?.(t);
     sortie.effects.update(elapsed, camera);

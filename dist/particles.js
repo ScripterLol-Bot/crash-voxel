@@ -6,7 +6,7 @@ import {
 const UP = new Vector3(0, 1, 0);
 const palette = Object.fromEntries(Object.entries({
   flame: '#ff7739', spark: '#ffc382', smoke: '#343b42', dust: '#a4947e', glass: '#b8e4f0', grit: '#777d83',
-  spray: '#d2e7f0', vapor: '#d2dae1', burner: '#7ba9ff', embers: '#ff3214',
+  spray: '#d2e7f0', vapor: '#d2dae1', burner: '#7ba9ff', embers: '#ff3214', metal: '#a8a1a0',
 }).map(([key, color]) => [key, new Color(color)]));
 
 const MIN_DISTANCE = 4;
@@ -83,7 +83,7 @@ export class FlightParticles {
     this.direction = new Vector3();
     this.viewPoint = new Vector3();
     this.breachOrigin = new Vector3();
-    this.flashReserve = lowQuality ? 20 : 32;
+    this.flashReserve = lowQuality ? 32 : 48;
     this.tangent = new Vector3();
     this.seed = 10571;
     this.emitted = 0;
@@ -185,18 +185,40 @@ export class FlightParticles {
     }
   }
 
-  towerFlash(position, normal, incoming, strength) {
+  catastrophicBurst(position, normal, incoming, strength, ground = false) {
     this.audio.impact(strength, 'blast');
     const drift = this.direction.copy(incoming).addScaledVector(normal, -incoming.dot(normal))
-      .multiplyScalar(.14).addScaledVector(normal, 12);
+      .multiplyScalar(.14).addScaledVector(normal, ground ? 19 : 12);
     // Keep a share of the usual frame and pool budget free for the fireball.
-    this.emit('flame', position, drift, 1.6, .36, strength * 9.6, 13, 3, 1, true, true, true);
-    for (let i = 1; i < this.flashReserve; i++) {
+    const fireCount = ground ? this.flashReserve / 2 : this.flashReserve * .75;
+    this.emit('flame', position, drift, 1.6, .46, strength * 12, 17, 4, 1, true, true, true);
+    for (let i = 1; i < fireCount; i++) {
       const smoke = i % 4 === 0;
       this.emit(smoke ? 'smoke' : i % 3 === 0 ? 'embers' : 'flame', position, drift,
-        13 + strength * 13, smoke ? 2.35 : .62 + strength * .18,
-        smoke ? strength * 3.8 : strength * 2.4, smoke ? 3.05 : 8.2,
+        15 + strength * 16, smoke ? 3.65 : .64 + strength * .18,
+        smoke ? strength * 4.4 : strength * 3.3, smoke ? 4.7 : 9.6,
         smoke ? 1.4 : 4.6, smoke ? .66 : .97, !smoke, true, true);
+    }
+    const dustCount = this.flashReserve - fireCount;
+    for (let i = 0; i < dustCount; i++) {
+      const angle = (i + this.random() * .6) / dustCount * Math.PI * 2;
+      const push = (9 + this.random() * 17) * strength;
+      this.tangent.set(Math.sin(angle) * push, (2.1 + this.random() * 6.6) * strength, Math.cos(angle) * push);
+      if (!ground) this.tangent.addScaledVector(normal, push * .65);
+      const source = this.breachOrigin.copy(position).addScaledVector(this.tangent, .14);
+      this.emit('dust', source, this.tangent, 4.2, ground ? 3.65 : 2.35, strength * 5.5,
+        ground ? 7.1 : 5.8, .26, .73, false, true, true);
+    }
+  }
+
+  fragmentCloud(position, normal, incoming, strength, ground) {
+    const drift = this.direction.copy(incoming);
+    if (ground) drift.addScaledVector(normal, -incoming.dot(normal));
+    drift.multiplyScalar(.38).addScaledVector(normal, 12);
+    for (let i = 0; i < 6; i++) {
+      const ember = i % 3 === 0;
+      this.emit(ember ? 'embers' : 'metal', position, drift, 32 * strength, ember ? .83 : 1.36,
+        ember ? .40 : .64, -.22, -9.5, .93, ember, true);
     }
   }
 

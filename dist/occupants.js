@@ -25,8 +25,8 @@ export class OccupantRecorder {
     for (const zone of this.zones) {
       const { part, samples, index } = zone;
       const { body } = part.physics;
-      const linear = this.velocity.copy(body.linvel()).sub(part.entryVelocity).length();
-      const angular = this.spin.copy(body.angvel()).sub(part.entrySpin).length();
+      const linear = part.retired ? 0 : this.velocity.copy(body.linvel()).sub(part.entryVelocity).length();
+      const angular = part.retired ? 0 : this.spin.copy(body.angvel()).sub(part.entrySpin).length();
       const load = Math.max(0, (linear + angular * Math.min(.6, part.size.x * .16)) / (STEP * GRAVITY) - 2);
       zone.sum += load - samples[index];
       samples[index] = load;
@@ -34,6 +34,7 @@ export class OccupantRecorder {
       zone.peak = Math.max(zone.peak, zone.sum / WINDOW);
       zone.crush = Math.max(zone.crush, part.crush);
       zone.damage = Math.max(zone.damage, 1 - part.health);
+      if (part.retired) continue;
       this.center.copy(body.worldCom());
       if (environment.isSubmerged(this.center)) zone.water += STEP;
       const reach = Math.max(2, craft.spec.radius * 2 + part.size.z * .25);

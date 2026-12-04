@@ -86,6 +86,7 @@ export class Aerodynamics {
     const slipstream = spec.prop ? this.rpm ** 2 * 87 * craft.runningEngines / spec.engines : 0;
     const sonicDrag = .035 * mix(.72, .99, this.mach) * (1 - .45 * mix(1.05, 1.55, this.mach));
     for (const part of craft.parts) {
+      if (part.retired) continue;
       part.physics.body.resetForces(false);
       part.physics.body.resetTorques(false);
       part.aeroLoad = 0;

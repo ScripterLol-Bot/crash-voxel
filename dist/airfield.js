@@ -76,6 +76,7 @@ export function ribbon(env, path, width, material, { collision = false, offset =
   geometry.setAttribute('uv', new BufferAttribute(new Float32Array(uv), 2));
   geometry.setIndex(new BufferAttribute(indices, 1));
   geometry.computeVertexNormals();
+  env.crater.mask(material);
   const mesh = new Mesh(geometry, material);
   mesh.receiveShadow = true;
   env.scene.add(mesh);
@@ -98,6 +99,7 @@ function label(env, text, x, z, width, height, turn, color) {
   const deck = new Mesh(new PlaneGeometry(width, height), new MeshBasicMaterial({
     map: texture, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2,
   }));
+  env.crater.mask(deck.material);
   deck.rotation.set(-Math.PI / 2, 0, turn);
   deck.position.set(x, PAVE + .093, z);
   env.scene.add(deck);

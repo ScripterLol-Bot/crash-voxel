@@ -8,6 +8,7 @@ import { GRAVITY, RAPIER, orientation, vec } from './physics.js';
 import { FIELD_LEVEL, buildHarborAirport, ribbon } from './airfield.js';
 import { SceneryDamage } from './sceneryDamage.js';
 import { buildHarborScenery } from './harborScenery.js';
+import { GroundCrater } from './groundCrater.js';
 
 import { basinHeight, buildCinderBasin } from './cinderBasin.js';
 
@@ -192,6 +193,7 @@ export class Environment {
     this.waterContact = new Map();
     this.batches = new Map();
     this.materials = new Map();
+    this.crater = new GroundCrater(this);
     this.damage = new SceneryDamage(this);
     this.makeTerrain();
     if (map === 'city' || map === 'coast') this.makeWater();
@@ -219,6 +221,7 @@ export class Environment {
         material.emissiveIntensity = 2.5;
       }
       this.prepareMaterial(material);
+      this.crater.mask(material);
       this.materials.set(key, material);
     }
     return this.materials.get(key);
@@ -279,6 +282,7 @@ export class Environment {
       `);
     };
     if (!this.lowQuality) material.customProgramCacheKey = () => 'terrain-triplanar';
+    this.crater.mask(material, true);
     material.bumpScale = this.map === 'alpine' ? .12 : .32;
     const ground = new Mesh(terrain, material);
     ground.receiveShadow = ground.castShadow = true;
@@ -304,13 +308,21 @@ export class Environment {
   }
 
   height(x, z) {
+    return this.sampleTerrain(x, z, 1);
+  }
+
+  surfaceHeight(x, z) {
+    return this.sampleTerrain(x, z, this.lowQuality ? 2 : 1);
+  }
+
+  sampleTerrain(x, z, detail) {
     const { vertices, count, step } = this.terrainGrid;
-    const gridX = clamp((x + HALF) / step, 0, CUTS - .00001);
-    const gridZ = clamp((z + HALF) / step, 0, CUTS - .00001);
+    const gridX = clamp((x + HALF) / (step * detail), 0, CUTS / detail - .00001);
+    const gridZ = clamp((z + HALF) / (step * detail), 0, CUTS / detail - .00001);
     const i = Math.floor(gridX), j = Math.floor(gridZ);
     const u = gridX - i, v = gridZ - j;
-    const a = (i + j * count) * 3 + 1;
-    const aa = vertices[a], ab = vertices[a + 3], ba = vertices[a + count * 3], bb = vertices[a + (count + 1) * 3];
+    const a = (i + j * count) * detail * 3 + 1;
+    const aa = vertices[a], ab = vertices[a + detail * 3], ba = vertices[a + count * detail * 3], bb = vertices[a + (count + 1) * detail * 3];
     return u + v <= 1 ? aa + (ab - aa) * u + (ba - aa) * v : bb + (ba - bb) * (1 - u) + (ab - bb) * (1 - v);
   }
 

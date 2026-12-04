@@ -23,6 +23,8 @@ export function reportSnapshot(craft) {
 function describe(event) {
   if (event.type === 'contact') return event.surface + ' · ' + event.section + ' · ' + impulse(event.impulse);
   if (event.type === 'explosion') return 'Fireball at tower breakthrough';
+  if (event.type === 'ground-explosion') return 'Ground impact fireball and crater';
+  if (event.type === 'fragmentation') return 'Catastrophic airframe breakup';
   if (event.type === 'breach') return event.section + ' broke through the façade';
   if (event.type === 'yield') return event.section + ' joint began to compress';
   if (event.type === 'fire') return event.section + ' caught fire';

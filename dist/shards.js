@@ -24,13 +24,15 @@ export class ShardPool {
     this.matrix = new Matrix4();
   }
 
-  spawn(position, rotation, velocity, spin, size, color, mass, time) {
+  spawn(position, rotation, velocity, spin, size, color, mass, time, wreckage = false) {
     if (!this.free.length) return false;
     const item = this.free.pop();
     const { body, collider } = item.object;
     item.size.copy(size);
     item.color.set(color);
     item.born = time;
+    item.wreckage = wreckage;
+    item.settled = false;
     body.setTranslation(position, false);
     body.setRotation(rotation, false);
     collider.setHalfExtents(this.half.copy(size).multiplyScalar(.5));
@@ -43,14 +45,30 @@ export class ShardPool {
     return true;
   }
 
-  sync(time, cameraPosition) {
+  makeRoom(count) {
+    const older = this.active.splice(0, Math.max(0, count - this.free.length));
+    for (const item of older) {
+      item.object.body.setEnabled(false);
+      this.free.push(item);
+    }
+  }
+
+  sync(time, cameraPosition, crater) {
     let live = 0;
     for (const item of this.active) {
       const { body } = item.object;
       const p = body.translation();
       this.position.set(p.x, p.y, p.z);
       const age = time - item.born;
-      if (age > 8 || (age > 2 && (body.isSleeping() || this.position.distanceToSquared(cameraPosition) > 250 ** 2))) {
+      if (item.wreckage && !item.settled && body.isSleeping()) {
+        crater?.settle(this.position, item.size.y * .5);
+        body.setTranslation(this.position, false);
+        body.setEnabled(false);
+        item.settled = true;
+      }
+      const range = item.wreckage ? 350 : 250;
+      if (!item.settled && (age > (item.wreckage ? 16 : 8)
+          || (age > 2 && ((!item.wreckage && body.isSleeping()) || this.position.distanceToSquared(cameraPosition) > range ** 2)))) {
         body.setEnabled(false);
         this.free.push(item);
         continue;

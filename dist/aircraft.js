@@ -301,13 +301,16 @@ class Aircraft {
     const { speed, normalSpeed, slideSpeed, shock } = resolveCrashLoad(part, this.spec.mass,
       impulse, contact.normalImpulse, relative, normal, water);
     const penetration = contact.penetration ?? 0;
-    if (!Number.isFinite(shock)) return;
+    if (part.retired || !Number.isFinite(shock)) return;
+    const groundBreakup = contact.terrain && !water && part.attached && part.role === 'body'
+      && normal.y > .42 && this.entryForward?.y < -.44 && -relative.y > 46 && normalSpeed > 56 && shock > 24
+      && !contact.terrain.isSubmerged(position);
     // A blocked cut can hit a solid core cell in the same tick that a façade
     // cell broke. The damage cooldown must not suppress solid contact damping.
     if (contact.frangible && normalSpeed > 13 && shock > 6 && part.role !== 'gear') {
       this.absorbRebound(part, normal, normalSpeed, time);
     }
-    if (!penetration && time < part.impactAt + .05) return;
+    if (!penetration && !groundBreakup && time < part.impactAt + .05) return;
     if (shock < 4.2 && !penetration) {
       if (!water && slideSpeed > 9 && impulse > part.physics.mass * .18 && time > (part.scrapeAt ?? -10) + .13) {
         part.scrapeAt = time;
@@ -329,7 +332,12 @@ class Aircraft {
     }
     if (shock >= 7 || penetration) this.onEvent?.(details);
     if (penetration) this.onEvent?.({ type: 'breach', section: part.name, cells: penetration, time });
-    if (!water && !penetration) this.effects.contactBurst(position, normal, relative, clamp(shock / 37, .15, 1.32),
+    if (groundBreakup && this.startBreakup(position, normal, relative, time, true)) {
+      const strength = clamp(normalSpeed / 94, .85, 1.8);
+      contact.terrain.crater.excavate(position, relative, this.spec.length, strength, contact.paved);
+      this.effects.catastrophicBurst(position.clone().addScaledVector(normal, 1.5), normal, relative, strength, true);
+      this.onEvent?.({ type: 'ground-explosion', section: part.name, time });
+    } else if (!water && !penetration) this.effects.contactBurst(position, normal, relative, clamp(shock / 37, .15, 1.32),
       contact.structure ? 'structure' : contact.solid ? 'ground' : 'metal');
     if (!water && contact.solid && !contact.frangible && part.role !== 'gear' && normalSpeed > 24 && shock > 22) {
       this.absorbRebound(part, normal, normalSpeed, time);
@@ -358,6 +366,41 @@ class Aircraft {
       if (location.distanceToSquared(point) <= range * range) this.ignite(item, location, 1, time, false);
     }
     return true;
+  }
+
+  startBreakup(point, normal, incoming, time, ground = false) {
+    if (this.breakup) return false;
+    this.wrecked = true;
+    this.debris.pool.makeRoom(28);
+    this.breakup = { point: point.clone(), normal: normal.clone(), incoming: incoming.clone(), ground };
+    const speed = Math.max(45, incoming.length());
+    const direction = incoming.clone().divideScalar(speed);
+    for (const item of this.parts) {
+      if (item.ejected || item.retired) continue;
+      const offset = vec(item.physics.body.translation()).sub(point);
+      if (!item.attached && offset.length() > this.spec.length * .84) continue;
+      const distance = Math.max(0, -offset.dot(direction));
+      // Let the sections behind the contact travel into the opening before they fragment.
+      const delay = ground ? .026 + distance / (speed * 2.2) : .04 + distance / (speed * .84);
+      item.fragmentAt = time + Math.min(ground ? .34 : .63, delay);
+    }
+    this.onEvent?.({ type: 'fragmentation', time });
+    return true;
+  }
+
+  fragment(part, time) {
+    const { incoming, normal, ground, point } = this.breakup;
+    const position = vec(part.physics.body.translation());
+    if (ground) position.y = clamp(position.y, point.y + .8, point.y + 2.8);
+    this.debris.scatter(part, position, normal, incoming, time, ground);
+    this.effects.fragmentCloud(position, normal, incoming, Math.min(1.5, .5 + part.size.length() * .026), ground);
+    this.physics.release(part.physics);
+    for (const child of part.children) this.physics.release(child.physics);
+    part.physics.body.setEnabled(false);
+    part.node.visible = part.attached = part.burning = false;
+    part.retired = true;
+    part.health = 0;
+    part.crush = 1;
   }
 
   absorbRebound(part, normal, normalSpeed, time) {
@@ -434,7 +477,7 @@ class Aircraft {
     if (part.role !== 'gear') setBuckle(part, point, damage * (part.id === 'nose' ? 1.05 : .83), {
       fold: part.role === 'body' && damage > .36, normal,
     });
-    if (damage >= .25 && part.sheds < 2 && part.role !== 'gear') {
+    if (!this.breakup && damage >= .25 && part.sheds < 2 && part.role !== 'gear') {
       this.debris.shed(part, point, clamp(damage, 0, 1), time, water);
       part.sheds++;
     }
@@ -457,6 +500,10 @@ class Aircraft {
   structure(dt, load, time, environment) {
     for (const part of this.parts) {
       if (part.retired) continue;
+      if (part.fragmentAt !== undefined && time >= part.fragmentAt) {
+        this.fragment(part, time);
+        continue;
+      }
       if (part.crashLoad && time >= part.crashLoad.due) {
         const hit = part.crashLoad;
         part.crashLoad = undefined;

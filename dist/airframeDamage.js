@@ -215,12 +215,12 @@ export class AirframeDebris {
     return this.seed / 4294967296;
   }
 
-  shed(part, point, severity, time, wet, collapse = false) {
+  shed(part, point, severity, time, wet) {
     const body = part.physics.body;
-    const desired = collapse ? 12 : severity > .62 ? 8 : 4;
+    const desired = severity > .62 ? 8 : 4;
     const count = Math.min(this.pool.free.length, desired);
     if (count <= 0) return;
-    const lost = part.physics.mass * (collapse ? .11 : severity > .62 ? .038 : .014) * count / desired;
+    const lost = part.physics.mass * (severity > .62 ? .038 : .014) * count / desired;
     const mass = lost / count;
     const root = vec(body.worldCom());
     const linear = vec(body.linvel());
@@ -240,6 +240,27 @@ export class AirframeDebris {
       this.spin.copy(angular).addScaledVector(axis, 2.1 + severity * 3.1);
       this.size.set(size * (1 + this.random()), size * .26, size * (1 + this.random()));
       this.pool.spawn(position, this.rotation, velocity, this.spin, this.size, PANEL_COLORS[i % PANEL_COLORS.length], mass, time);
+      this.total++;
+    }
+  }
+
+  scatter(part, position, normal, incoming, time, ground) {
+    const body = part.physics.body;
+    const linear = vec(body.linvel()).clampLength(0, incoming.length());
+    const drift = incoming.clone().addScaledVector(normal, -incoming.dot(normal) * (ground ? 1 : .32));
+    const count = part.role === 'body' ? 4 : part.role === 'gear' ? 1 : 2;
+    for (let i = 0; i < count; i++) {
+      const axis = this.axis.set(this.random() - .5, this.random() - .5, this.random() - .5).normalize();
+      const size = clamp(part.size.length() * (.009 + this.random() * .026), .12, 1.32);
+      this.size.set(size * (1 + this.random() * .4), size * (.17 + this.random() * .25), size * (.54 + this.random() * .68));
+      this.position.copy(position).addScaledVector(axis, size * 1.8);
+      this.velocity.copy(drift).multiplyScalar(ground ? .23 : .55).addScaledVector(linear, ground ? .05 : .26)
+        .addScaledVector(axis, 8 + this.random() * 17);
+      if (ground) this.velocity.y = 4 + Math.abs(this.velocity.y) * .78;
+      this.rotation.setFromEuler(this.euler.set(this.random() * 6.28, this.random() * 6.28, this.random() * 6.28));
+      this.spin.copy(axis).multiplyScalar(4 + this.random() * 12);
+      if (!this.pool.spawn(this.position, this.rotation, this.velocity, this.spin, this.size,
+        PANEL_COLORS[i % PANEL_COLORS.length], .5 + size ** 2 * 16, time, true)) break;
       this.total++;
     }
   }

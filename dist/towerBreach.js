@@ -74,6 +74,7 @@ export class TowerBreach {
     let tiles = 0, openings = MAX_OPENINGS;
     for (const probe of this.probes) {
       if (!openings) break;
+      if (probe.part.retired) continue;
       const { section } = probe;
       const mass = probe.part.physics.mass + (probe.part.attached ? craft.spec.mass * .038 : 0);
       const energy = .5 * mass * probe.speed * probe.speed;
@@ -128,7 +129,10 @@ export class TowerBreach {
       surface: 'Tower façade', normal, normalImpulse: impulse, relative: incoming,
       velocity: incoming, structure: true, penetration: opened,
     });
-    if (craft.towerExplosion(part, contact, speed, opened, time)) {
+    const flash = craft.towerExplosion(part, contact, speed, opened, time);
+    const fragmented = part.attached && part.role === 'body' && speed >= 76 && section.openedCells >= 4
+      && craft.startBreakup(contact, normal, incoming, time);
+    if (flash || fragmented) {
       // The collider witness may be deep inside a damaged floor. Vent through the outside face.
       const local = contact.clone().sub(section.mesh.position);
       let exit = Infinity;
@@ -139,7 +143,7 @@ export class TowerBreach {
         exit = Math.min(exit, (edge - local.getComponent(axis)) / direction);
       }
       const vent = contact.clone().addScaledVector(normal, Math.max(0, exit) + 2);
-      this.world.effects.towerFlash(vent, normal, incoming, clamp(speed / 88, .95, 1.55));
+      this.world.effects.catastrophicBurst(vent, normal, incoming, clamp(speed / 88, .95, 1.8));
       this.damage.damageOpening(section, contact, normal);
     }
     if (impulse > 100) this.world.effects.breach(contact, normal, incoming, clamp(spent / energy * 2.4, .27, 1.2));
