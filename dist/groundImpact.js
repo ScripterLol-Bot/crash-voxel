@@ -11,8 +11,8 @@ export class GroundImpact {
 
   sample(part, load, point, normal, relative, time, contact) {
     if (part.role === 'gear' || normal.y < .30 || !part.attached) return;
-    if (load.shock < 5.5 && load.slideSpeed < this.speedScale * .53) return;
-    if (load.shock < 1.2 || load.speed < this.speedScale * .27) return;
+    if (!contact.crush && (load.shock < 1.2 || load.speed < this.speedScale * .27
+        || load.shock < 5.5 && load.slideSpeed < this.speedScale * .53)) return;
     const shell = part.role === 'body';
     if (!this.brush || time - this.brush.last > CONTACT_GAP) {
       this.brush = { start: time, last: time, speed: 0, shellLoad: 0, edgeLoad: 0, shellPeak: 0, edgePeak: 0,
@@ -37,11 +37,14 @@ export class GroundImpact {
     const amount = Math.min(31, excess) * (.22 + slide * .29);
     if (shell) {
       skid.shellLoad += amount;
-      if (load.shock >= skid.shellPeak) {
-        skid.shellPeak = load.shock;
+      const peak = Math.max(load.shock, (contact.crush?.closing ?? 0) * .54);
+      if (peak >= skid.shellPeak) {
+        skid.shellPeak = peak;
         skid.contact = { part, point: point.clone(), normal: normal.clone(), incoming: relative.clone(),
-          normalSpeed: load.normalSpeed, terrain: contact.terrain, paved: contact.paved };
+          normalSpeed: Math.max(load.normalSpeed, contact.crush?.entryClosing ?? 0, contact.crush?.closing ?? 0),
+          terrain: contact.terrain, paved: contact.paved, pitch: contact.pitch };
       }
+      skid.compressed ||= contact.crush?.progress > .03 && peak > 15;
     } else {
       skid.edgeLoad += amount;
       skid.edgePeak = Math.max(skid.edgePeak, load.shock);
@@ -56,7 +59,7 @@ export class GroundImpact {
       && skid.shellLoad + skid.edgeLoad > (skid.distance > 3 ? 11 : 13) && skid.speed > this.speedScale * .61;
     const shellRoll = skid.shellPeak > 10.5 && skid.shellLoad > 15
       && skid.speed > this.speedScale * .66;
-    if (time - skid.start < .045 || !(heavyArrival || carriedSkid || shellRoll)) return;
+    if (time - skid.start < .045 || !(heavyArrival || carriedSkid || shellRoll || skid.compressed)) return;
     this.brush = null;
     return { ...skid.contact, severity: clamp((skid.shellLoad + skid.edgeLoad) / 24, .36, 1.6) };
   }

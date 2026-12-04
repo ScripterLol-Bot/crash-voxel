@@ -18,6 +18,7 @@ crash-voxel/
 │   ├── airframeDamage.js
 │   ├── crashLoads.js
 │   ├── groundImpact.js
+│   ├── groundCrushContact.js
 │   ├── airfield.js
 │   ├── harborScenery.js
 │   ├── cinderBasin.js
@@ -102,7 +103,7 @@ Open **Failures** in flight to cut power to one engine, reduce control authority
 ## How the simulation works
 
 - A 120 Hz fixed step integrates gravity, aerodynamic forces, joint loads, suspension, and impacts. The wings model delayed stall and recovery separately on each side, with ground effect and propeller slipstream at low speed.
-- A wingtip strike can scrape while the aircraft continues moving. Follow-on contacts can buckle and tear individual sections along the skid. Panels inherit motion from the shedding section, and large sections slide as physical wreckage. Contact points drive dust, sparks, scrape marks, and scattered wreck fires. A fast, steep strike can excavate a crater with its own collision surface.
+- A severe nose or belly strike absorbs energy through a short, permanent compression stroke before settling onto the deformed hull. Loads travel through connected seams, and local folds develop before individual joints can tear. A wingtip strike can scrape while the aircraft continues moving. Panels inherit motion from the shedding section, and large sections slide as physical wreckage. Contact points drive dust, sparks, scrape marks, and scattered wreck fires. A fast, steep strike can excavate a shallow-edged crater with its own collision surface.
 - Harbor Point uses one graded surface for the runway, taxiway junctions and apron. Their pavement and paint share a texture. Along the shoreline, buoyancy and drag build as each part enters the water, with separate splash, wake, and impact responses.
 - Towers in Glass District and the Jaya Heights high-rise blocks use localized façade damage. Small debris can chip a face. In a heavy breakthrough, swept collision tests release the affected cells, and dust can vent through the far side if the opening reaches it.
 - Coldfall Range has hillside hamlets and lookout posts, and Cinder Basin has outposts and sandstone formations. Jaya Heights has tropical streets, canal walks, a viaduct, and the Crescent Spire. Scenery uses spatial instance batches so the renderer can skip out-of-view cells and distant detail. Culling is independent of the collision geometry.

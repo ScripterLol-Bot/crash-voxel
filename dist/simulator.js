@@ -379,7 +379,7 @@ export async function startSimulation({ aircraft, map, options, context, returnT
     return object.mass ? into.copy(body.velocityAtPoint(point)) : into.set(0, 0, 0);
   }
 
-  function aircraftContact(source, other, impulse, normalImpulse, point, normal) {
+  function aircraftContact(source, other, impulse, normalImpulse, point, normal, crush) {
     const { craft, environment } = sortie;
     if (source.part.retired) return;
     const contact = point ?? vec(source.body.worldCom());
@@ -391,16 +391,16 @@ export async function startSimulation({ aircraft, map, options, context, returnT
     const surface = other.surface ?? (other.type === 'terrain' ? ground : other.section ? 'Structure' : 'Debris');
     const structure = !!other.section || other.type === 'scenery';
     craft.hit(source.part, impulse, contact, t, false, {
-      surface, velocity: source.part.entryVelocity, relative: contactVelocity, normal, normalImpulse,
+      surface, velocity: source.part.entryVelocity, relative: contactVelocity, normal, normalImpulse, crush,
       solid: other.type === 'terrain' || other.type === 'crater' || structure, structure, frangible: !!other.section?.breachable,
       terrain: other.type === 'terrain' ? environment : undefined, paved: other.type === 'terrain' && surface !== 'Ground',
     });
   }
 
-  function onContact({ a, b, impulse, normalImpulse, point, normal }) {
+  function onContact({ a, b, impulse, normalImpulse, point, normal, crush }) {
     const { damage } = sortie.environment;
-    if (a.part) aircraftContact(a, b, impulse, normalImpulse, point, normal?.clone().negate());
-    if (b.part) aircraftContact(b, a, impulse, normalImpulse, point, normal);
+    if (a.part) aircraftContact(a, b, impulse, normalImpulse, point, normal?.clone().negate(), crush);
+    if (b.part) aircraftContact(b, a, impulse, normalImpulse, point, normal, crush);
     if (a.section && b.mass) damage.hit(a.section, a.cell, b, impulse, b.part?.entryVelocity ?? vec(b.body.linvel()), point);
     if (b.section && a.mass) damage.hit(b.section, b.cell, a, impulse, a.part?.entryVelocity ?? vec(a.body.linvel()), point);
   }
@@ -432,7 +432,7 @@ export async function startSimulation({ aircraft, map, options, context, returnT
       part.waterImpact = undefined;
     }
     environment.damage.breach?.ahead(craft, t);
-    physics.step(onContact);
+    physics.step(onContact, { craft, terrain: environment, time: t });
     environment.damage.breach?.advanceImpact(craft, t);
     const velocity = vec(craft.root.physics.body.linvel());
     if (oldVelocity) {
@@ -442,7 +442,12 @@ export async function startSimulation({ aircraft, map, options, context, returnT
       load = T.MathUtils.lerp(load, measured, .10);
     }
     oldVelocity = velocity;
+    const wasGroundCrash = !!craft.groundEntry;
     craft.structure(STEP, load, t, environment);
+    if (!wasGroundCrash && craft.groundEntry && options.autoCamera && cameraMode !== 1 && impactCamera && !craft.towerEntry) {
+      automatic = 2.4;
+      setCamera(1);
+    }
     report.sampleOccupants(t, environment);
     environment.update(STEP);
     effects.advanceFires(t);
@@ -483,8 +488,11 @@ export async function startSimulation({ aircraft, map, options, context, returnT
         let frameScale = (length + Math.min(offset, length * 4) * .47) * Math.max(1, .85 / camera.aspect);
         if (craft.groundEntry) {
           const entry = craft.groundEntry;
-          nextAim.copy(position).lerp(entry.point, entry.crater ? .66 : .16).addScaledVector(UP, 2.6);
-          frameScale = Math.max(length * 1.15, (entry.crater?.radius ?? 0) * 2.1);
+          const pullback = T.MathUtils.smoothstep(t - entry.time, .23, 1.4);
+          const lead = vec(entry.part.physics.body.translation());
+          nextAim.copy(lead).lerp(position, .17 + pullback * .70).addScaledVector(UP, length * .035);
+          frameScale = Math.max(length * (.63 + pullback * .58), (entry.crater?.radius ?? 0) * 1.12)
+            * Math.max(1, .85 / camera.aspect);
         } else if (breachFace && (t < focusThrough || craft.towerEntry?.exploded !== undefined)) {
           // Keep the opening framed after the wreckage travels behind the building.
           nextAim.copy(craft.towerEntry?.entry ?? impactLocation).addScaledVector(breachFace, 1.4).addScaledVector(UP, length * .025);

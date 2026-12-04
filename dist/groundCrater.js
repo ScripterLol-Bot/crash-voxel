@@ -46,7 +46,7 @@ export class GroundCrater {
     if (this.mesh) return;
     const world = this.world;
     const radius = clamp(airframeLength * .27 + strength * 8, 10, 32);
-    const depth = radius * (paved ? .38 : .51) * clamp(.84 + strength * .16, .91, 1.15);
+    const depth = radius * (paved ? .25 : .33) * clamp(.84 + strength * .16, .91, 1.10);
     const stretch = 1 + Math.min(.67, Math.hypot(velocity.x, velocity.z) / Math.max(1, -velocity.y) * .62);
     const heading = Math.atan2(velocity.z, velocity.x);
     const dx = Math.cos(heading), dz = Math.sin(heading);
@@ -65,9 +65,10 @@ export class GroundCrater {
         const x = point.x + dx * along - dz * across;
         const z = point.z + dz * along + dx * across;
         const roughness = Math.sin(angle * 11 + ring * 14) * .21 + Math.sin(angle * 17 - ring * 9) * .13;
-        const bowl = -depth * (1 - smoothstep(ring, .16 + roughness * .14, .83 + roughness * .14));
-        const rim = (smoothstep(ring, .57, .81) - smoothstep(ring, .84, 1.17)) * radius * (.081 + roughness * .12);
-        const y = world.surfaceHeight(x, z) + lift * (1 - smoothstep(ring, .87, 1.16)) + bowl + rim;
+        // Feather the excavation into the existing ground. A raised wall here
+        // acts like a launch ramp when a still-moving section reaches the edge.
+        const bowl = -depth * (1 - smoothstep(ring, .14 + roughness * .13, 1.03));
+        const y = world.surfaceHeight(x, z) + lift * (1 - smoothstep(ring, .87, 1.12)) + bowl;
         positions.push(x, y + (row === rings.length - 1 ? -.065 : .09), z);
         color.copy(rock).lerp(soil, clamp(smoothstep(ring, .27, .97) + roughness, 0, 1));
         color.lerp(char, (1 - smoothstep(ring, .17, .70)) * (.88 + roughness * .25));

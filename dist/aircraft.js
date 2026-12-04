@@ -5,7 +5,8 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { resolveCrashLoad, transmitCrashLoad } from './crashLoads.js';
 import { GroundImpact } from './groundImpact.js';
 import { GRAVITY, RAPIER, orientation, vec } from './physics.js';
-import { CRUMPLED_THRESHOLD, AirframeDebris, advanceBuckle, buckleCollider, drawBuckle, openSeam, recordSkin, seamMaterial, setBuckle, tornSeam } from './airframeDamage.js';
+import { CRUMPLED_THRESHOLD, AirframeDebris, advanceBuckle, buckleCollider, drawBuckle, hasBuckleDrawUpdate,
+  hasBuckleHullUpdate, openSeam, recordSkin, seamMaterial, setBuckle, setGroundBuckle, tornSeam } from './airframeDamage.js';
 
 const { clamp, damp } = MathUtils;
 const FORWARD = new Vector3(0, 0, -1);
@@ -310,8 +311,8 @@ class Aircraft {
     if (!Number.isFinite(shock)) return;
     const ground = !water && contact.solid && !contact.structure && normal.y > .30;
     if (ground) {
-      if (!this.breakup && !this.towerEntry) this.groundImpact.sample(part, load, position, normal, relative, time, contact);
-      if (shock > 4.5) part.groundStrike = { time, point: position.clone(), normal: normal.clone(), shock };
+      if (!this.breakup && !this.towerEntry) this.groundImpact.sample(part, load, position, normal, relative, time,
+        { ...contact, pitch: this.entryForward?.y });
       const trace = this.groundImpact.trace(part, load, position, time);
       if (trace) {
         this.effects.skidTrail(position, normal, relative, trace.strength, contact.paved);
@@ -319,6 +320,9 @@ class Aircraft {
       }
     }
     if (part.remnant) return;
+    // Yielding contacts already traded momentum in the physics step. Their plastic
+    // work is additive and must survive the audio and rigid-impact cooldown.
+    if (contact.crush) this.recordGroundLoad(part, { point: position, normal, shock, speed, direct: true, crush: contact.crush }, time);
     // A blocked cut can hit a solid core cell in the same tick that a façade
     // cell broke. The damage cooldown must not suppress solid contact damping.
     if (contact.frangible && normalSpeed > 13 && shock > 6 && part.role !== 'gear') {
@@ -326,7 +330,9 @@ class Aircraft {
     }
     const towerWing = part.role === 'wing' && (contact.frangible || penetration > 0);
     if (!penetration && time < part.impactAt + .05) return;
-    if (shock < 4.2 && !penetration) {
+    const inward = Math.max(normalSpeed, contact.crush?.closing ?? 0);
+    const reportedShock = Math.max(shock, contact.crush ? Math.min(27, inward * .46) : 0);
+    if (reportedShock < 4.2 && !penetration) {
       if (!water && slideSpeed > 9 && impulse > part.physics.mass * .18 && time > (part.scrapeAt ?? -10) + .13) {
         part.scrapeAt = time;
         this.effects.contactBurst(position, normal, relative, clamp(slideSpeed / 85, .18, .85),
@@ -335,53 +341,39 @@ class Aircraft {
       return;
     }
     part.impactAt = time;
-    const details = { type: 'contact', time, impulse, inward: normalSpeed,
+    const details = { type: 'contact', time, impulse, inward,
       section: part.name, surface: water ? 'Water' : contact.surface ?? 'Ground',
       speed: (contact.velocity ?? relative).length(), pitch: Math.asin(clamp(this.entryForward?.y ?? 0, -1, 1)) * 180 / Math.PI,
       direction: relative.clone(), normal: normal.clone(), water, penetration, peripheral: part.role === 'wing',
     };
     const towerEntry = part === this.towerEntry?.part && penetration > 0 && !this.towerEntry.reported;
-    if (part.attached && (penetration || shock >= (part.role === 'gear' ? 11 : 8)) && (!this.firstImpact || towerEntry)) {
+    if (part.attached && (penetration || reportedShock >= (part.role === 'gear' ? 11 : 8)) && (!this.firstImpact || towerEntry)) {
       this.firstImpact = true;
       if (towerEntry) this.towerEntry.reported = true;
-      const cameraStrength = penetration ? Math.max(shock / 32, Math.min(.86, normalSpeed / 160)) : shock / 32;
+      const cameraStrength = penetration ? Math.max(shock / 32, Math.min(.86, normalSpeed / 160)) : reportedShock / 32;
       this.effects.majorImpact(position, Math.min(1.25, cameraStrength), details);
     }
-    if (shock >= 7 || penetration) this.onEvent?.(details);
+    if (reportedShock >= 7 || penetration) this.onEvent?.(details);
     if (penetration) this.onEvent?.({ type: 'breach', section: part.name, cells: penetration, time });
     if (!water && !penetration) this.effects.contactBurst(position, normal, relative, clamp(shock / 37, .15, 1.32),
       contact.structure ? 'structure' : contact.solid ? 'ground' : 'metal');
     if (!water && contact.structure && contact.solid && !contact.frangible && part.role !== 'gear' && normalSpeed > 24 && shock > 22) {
       this.absorbRebound(part, normal, normalSpeed, time);
     }
-    const hit = { point: position, normal, speed, shock: towerWing && !penetration ? Math.min(shock, 19 + normalSpeed * .31) : shock,
+    const hit = { point: position, normal, speed, shock: towerWing && !penetration ? Math.min(shock, 19 + normalSpeed * .31) : reportedShock,
       due: time, water, direct: true, penetration, ground, structure: contact.structure };
-    this.absorbLoad(part, hit, time);
-    const transmitted = towerWing ? hit.shock * .34
-      : ground && part.role === 'wing' ? hit.shock * (part.id.includes('outer') ? .65 : .83) : hit.shock;
-    if (transmitted >= 15) transmitCrashLoad(part, { ...hit, shock: transmitted }, this.spec.length);
+    if (!contact.crush) this.absorbLoad(part, hit, time);
+    const transmitted = towerWing ? hit.shock * .34 : hit.shock;
+    if (!ground && transmitted >= 15) transmitCrashLoad(part, { ...hit, shock: transmitted }, this.spec.length);
   }
 
   beginGroundEntry(entry, time) {
     const { part, point, normal, incoming, normalSpeed, terrain, paved } = entry;
-    const steep = this.entryForward?.y < -.48 && normalSpeed > this.spec.trimSpeed * .70;
+    const steep = (entry.pitch ?? this.entryForward?.y) < -.48 && normalSpeed > this.spec.trimSpeed * .66;
     const strength = clamp(.53 + incoming.length() / this.spec.trimSpeed * .40, .65, 1.5);
-    const crater = steep && terrain && !terrain.isSubmerged(point) ? terrain.crater : undefined;
-    if (crater) {
-      crater.excavate(point, incoming, this.spec.length, strength, paved);
-      for (const item of this.parts) {
-        if (!item.attached || item.retired) continue;
-        item.groundEntry = true;
-        this.physics.useCrater(item.physics, crater.contains(item.physics.body.translation(), 1.05));
-      }
-    }
-    this.groundEntry = { ...entry, crater, time, strength, fires: 0 };
-    this.startBreakup(point, normal, incoming, time, crater);
-    if (crater) {
-      this.effects.catastrophicBurst(point, normal, incoming, strength, true);
-      this.groundEntry.burstAt = time;
-      this.onEvent?.({ type: 'ground-explosion', section: part.name, time });
-    }
+    this.groundEntry = { ...entry, time, strength, fires: 0,
+      canExcavate: steep && terrain && !terrain.isSubmerged(point) };
+    this.startBreakup(point, normal, incoming, time);
   }
 
   startBreakup(point, normal, incoming, time, crater) {
@@ -391,6 +383,7 @@ class Aircraft {
     const direction = incoming.clone().normalize();
     this.breakup = { point: point.clone(), normal: normal.clone(), incoming: incoming.clone(), crater, direction,
       ground: !!this.groundEntry };
+    if (this.breakup.ground) return true;
     for (const item of this.parts) {
       if (item.ejected || item.retired) continue;
       const offset = vec(item.physics.body.translation()).sub(point);
@@ -419,7 +412,6 @@ class Aircraft {
 
   advanceFragment(part, time) {
     if (part.remnant || part.crushAfter === undefined || time < part.crushAfter) return false;
-    if (this.breakup.ground) return this.advanceGroundFragment(part, time);
     const { point, normal, direction, incoming } = this.breakup;
     const body = part.physics.body;
     const position = vec(body.translation());
@@ -452,56 +444,113 @@ class Aircraft {
     return false;
   }
 
-  advanceGroundFragment(part, time) {
-    const entry = this.groundEntry;
-    const { point, direction, incoming, crater } = this.breakup;
-    const body = part.physics.body;
-    const position = vec(body.translation());
-    const velocity = vec(body.linvel());
-    const strike = part.groundStrike;
-    const onSurface = strike && time - strike.time < .5;
-    const surface = entry.terrain?.surfaceHeight(position.x, position.z) ?? point.y;
-    const inBowl = crater?.contains(position, 1.09) && position.y < crater.center.y + part.size.length() * .27;
-    const trailing = position.clone().sub(point).dot(direction) > -part.size.length() * .63;
-    const low = position.y - surface < part.size.y * .72 + 1.3;
-    const strained = part.attached && trailing && (part.jointLoad > .40 || part.health < .75 || low);
-    if (part.crushStarted === undefined && (onSurface || inBowl || strained || part === entry.part)) {
-      part.crushStarted = time;
-      const normal = strike?.normal ?? entry.normal;
-      const crease = strike?.point ?? position.clone().addScaledVector(direction, part.size.z * .42);
-      const buckle = clamp(.54 + entry.severity * .30 + (strike?.shock ?? 0) * .012, .61, 1.15);
-      setBuckle(part, crease, buckle, { fold: true, normal });
-      part.health = Math.min(part.health, .54);
-      if (part.role !== 'gear') this.effects.skidTrail(crease, normal, velocity, entry.strength, entry.paved);
+  recordGroundLoad(part, hit, time) {
+    if (part.remnant || part.role === 'gear') return;
+    const { point, normal, shock, direct, crush } = hit;
+    const reserve = part.role === 'wing' ? wingReserve[this.spec.id] ?? 1 : 1;
+    const resistance = this.spec.durability * reserve * (part.role === 'body' ? 1.16 : .92);
+    const strain = part.groundStrain ??= { load: 0, shape: 0, last: time };
+    const work = crush ? Math.max(0, crush.workDelta ?? crush.work - (strain.lastWork ?? 0)) : 0;
+    if (crush) strain.lastWork = crush.work;
+    const lost = hit.pulse ?? (crush
+      ? work / (part.mass * this.spec.trimSpeed ** 2) * 3.8 + (crush.delta ?? 0) * .19
+      : Math.max(0, shock - 5) / (this.spec.trimSpeed * .75) * (direct ? .79 : .43));
+    if (lost <= .001) return;
+    strain.last = time;
+    if (!strain.point || direct) {
+      strain.point = point.clone();
+      strain.normal = normal.clone();
+      const body = part.physics.body;
+      const inverse = orientation(body).invert();
+      strain.local = point.clone().sub(vec(body.translation())).applyQuaternion(inverse);
+      strain.localNormal = normal.clone().applyQuaternion(inverse);
     }
-    if (part.crushStarted === undefined) return false;
-    const age = time - part.crushStarted;
-    if (part.torn === undefined && age >= (part.role === 'body' ? .13 : .09)) {
-      part.torn = time;
-      if (part !== this.root) this.detach(part, undefined, time);
-      part.tear?.forEach(openSeam);
-      const normal = strike?.normal ?? entry.normal;
-      this.debris.scatter(part, position, normal, incoming, time, crater, true, true, entry.terrain);
-      this.effects.fragmentCloud(position, normal, velocity, Math.min(1.25, part.size.length() * .075), true);
-      if ((part.fuel > .08 || part === entry.part) && (onSurface || low || inBowl) && entry.fires < 8) {
-        const fire = strike?.point.clone() ?? position.clone().setY(surface + .36);
-        if (inBowl) crater.placeOnSurface(fire, .48);
-        this.effects.wreckFire(fire, this.spec.radius * .48 + entry.strength, time);
-        entry.fires++;
-        if (entry.burstAt === undefined) {
-          entry.burstAt = time;
-          this.effects.groundFlare(fire, normal, velocity, entry.strength);
-          this.onEvent?.({ type: 'ground-explosion', section: part.name, time });
-        }
+    strain.load = Math.min(2.7, strain.load + lost / resistance);
+    part.health = Math.max(.08, part.health - lost * (direct ? .52 : .27) / resistance);
+    if (part.seamAxis && !part.yield && part.physics.joint?.isValid() && strain.load > .16) {
+      const rotation = orientation(part.physics.body);
+      if (Math.abs(part.seamAxis.clone().applyQuaternion(rotation).dot(normal)) > .47) {
+        const travel = Math.min(part.seamTravel, part.size.y * .68);
+        const joint = this.physics.yieldSeam(part.parent.physics, part.physics, part.parentAnchor,
+          part.jointAnchor, part.seamAxis, travel);
+        part.yield = { joint, max: .025, since: time, travel };
+        this.onEvent?.({ type: 'yield', section: part.name, time });
       }
     }
-    if (part.torn === undefined || time - part.torn < (part.role === 'body' ? .33 : .14)) return false;
-    if (!crater && (part.role === 'body' || part.role === 'engine' || part.role === 'wing' && part.id.includes('inner'))) {
-      this.leaveFuselageWreckage(part, time);
-      return false;
+    if (direct && (crush || lost > .16)) this.sendGroundLoad(part, normal, Math.min(.85, lost), time);
+  }
+
+  sendGroundLoad(source, normal, amount, time) {
+    const visited = new Set([source]);
+    const path = [{ part: source, amount, time }];
+    for (let i = 0; i < path.length; i++) {
+      const leg = path[i];
+      for (const next of [leg.part.parent, ...leg.part.children]) {
+        if (!next || visited.has(next) || next.retired || next.role === 'gear') continue;
+        const seam = next === leg.part.parent ? leg.part : next;
+        if (!seam.physics.joint?.isValid()) continue;
+        const a = vec(leg.part.physics.body.worldCom()), b = vec(next.physics.body.worldCom());
+        const axis = b.clone().sub(a);
+        const distance = axis.length();
+        const alignment = Math.max(0, axis.normalize().dot(normal));
+        const fuselages = leg.part.role === 'body' && next.role === 'body';
+        const transmitted = leg.amount * (fuselages ? .35 + alignment * .42 : .16 + alignment * .27);
+        if (transmitted < .016) continue;
+        visited.add(next);
+        const at = leg.time + clamp(distance / (this.spec.length * 1.24), .055, .24);
+        const inverse = orientation(next.physics.body).invert();
+        const local = a.lerp(b, .60).sub(vec(next.physics.body.translation())).applyQuaternion(inverse);
+        (next.groundLoads ??= []).push({ at, seam, local, normal, pulse: transmitted });
+        path.push({ part: next, amount: transmitted, time: at });
+      }
     }
-    this.fragment(part, time);
-    return true;
+  }
+
+  advanceGroundFragment(part, dt, time, terrain) {
+    const strain = part.groundStrain;
+    if (!strain?.point || part.remnant) return;
+    const entry = this.groundEntry;
+    const { body } = part.physics;
+    const rotation = orientation(body);
+    const position = vec(body.translation());
+    const crease = strain.local.clone().applyQuaternion(rotation).add(position);
+    const surfaceNormal = strain.localNormal.clone().applyQuaternion(rotation);
+    const target = Math.min(1.2, strain.load * 1.46);
+    const increment = Math.min(target - strain.shape, dt * (1.65 + strain.load * 2.15));
+    if (increment > .001) {
+      setGroundBuckle(part, crease, increment, { fold: strain.load > .25, normal: surfaceNormal });
+      strain.shape += increment;
+    }
+    if (part.sheds < 2 && part.crush > .17 + part.sheds * .37) {
+      this.debris.shed(part, crease, Math.min(.92, part.crush), time, false);
+      part.sheds++;
+    }
+    const primary = part.role === 'body';
+    const tearLoad = primary ? (part.id === 'nose' ? .58 : .72) : .51;
+    const yielding = part.yield && part.yield.max < -(part.yield.travel ?? part.seamTravel) * .41;
+    const torn = strain.load > tearLoad || (yielding && strain.load > tearLoad * .63);
+    if (part.torn !== undefined || strain.shape < (primary ? .48 : .37) || part.crush < (primary ? .32 : .24) || !torn) return;
+    const velocity = vec(body.linvel());
+    part.torn = time;
+    if (part !== this.root) this.detach(part, undefined, time);
+    else this.onEvent?.({ type: 'crushed', section: part.name, time });
+    part.tear?.forEach(openSeam);
+    const crater = entry?.crater;
+    this.debris.scatter(part, position, surfaceNormal, velocity, time, crater, true, true, terrain);
+    this.effects.fragmentCloud(crease, surfaceNormal, velocity, Math.min(1.25, part.size.length() * .075), true);
+    const nearGround = time - strain.last < .45 && position.y - terrain.height(position.x, position.z) < part.size.y * .85 + 3;
+    if (entry && (part.fuel > .08 || part === entry.part) && nearGround && entry.fires < 8) {
+      const fire = strain.point.clone();
+      fire.y = Math.max(terrain.surfaceHeight(fire.x, fire.z), fire.y) + .25;
+      if (crater?.contains(fire)) crater.placeOnSurface(fire, .48);
+      this.effects.wreckFire(fire, this.spec.radius * .48 + entry.strength, time);
+      entry.fires++;
+      if (entry.burstAt === undefined) {
+        entry.burstAt = time;
+        this.effects.groundFlare(fire, strain.normal, velocity, entry.strength);
+        this.onEvent?.({ type: 'ground-explosion', section: part.name, time });
+      }
+    }
   }
 
   leaveFuselageWreckage(part, time) {
@@ -542,6 +591,10 @@ class Aircraft {
   }
 
   absorbLoad(part, hit, time) {
+    if (hit.ground) {
+      this.recordGroundLoad(part, hit, time);
+      return;
+    }
     const { point, normal, shock, speed, water, direct } = hit;
     const cuttingWing = direct && hit.penetration && part.role === 'wing';
     const wingScale = part.role === 'wing' && !hit.structure && !cuttingWing ? wingReserve[this.spec.id] ?? 1 : 1;
@@ -582,12 +635,13 @@ class Aircraft {
     const a = part.parentAnchor.clone().applyQuaternion(q).add(vec(parent.translation()));
     const b = part.jointAnchor.clone().applyQuaternion(orientation(body)).add(vec(body.translation()));
     const travel = b.sub(a).dot(part.seamAxis.clone().applyQuaternion(q));
-    const limit = clamp(travel + .025, -part.seamTravel + .005, part.yield.max);
+    const range = part.yield.travel ?? part.seamTravel;
+    const limit = clamp(travel + .025, -range + .005, part.yield.max);
     if (limit < part.yield.max - .018) {
       part.yield.max = limit;
-      part.yield.joint.setLimits(-part.seamTravel, limit);
+      part.yield.joint.setLimits(-range, limit);
     }
-    if (part.failure && time - part.yield.since > .028 && travel < -part.seamTravel * .78) part.releaseAt = time;
+    if (part.failure && time - part.yield.since > .028 && travel < -range * .78) part.releaseAt = time;
   }
 
   damagePart(part, damage, point, time, water, shock, speed, normal, ground) {
@@ -621,20 +675,40 @@ class Aircraft {
       const entry = this.groundImpact.take(time);
       if (entry) this.beginGroundEntry(entry, time);
     }
-    const crater = this.groundEntry?.crater;
+    const entry = this.groundEntry;
+    if (entry?.canExcavate && !entry.crater && entry.part.crush > .42) {
+      const { point, terrain, incoming, paved, strength } = entry;
+      const crater = entry.crater = this.breakup.crater = terrain.crater;
+      crater.excavate(point, incoming, this.spec.length, strength, paved);
+      for (const item of this.parts) if (!item.retired) item.groundEntry = true;
+    }
+    const crater = entry?.crater;
     for (const part of this.parts) {
       if (part.retired) continue;
       if (crater && part.groundEntry) {
         this.physics.useCrater(part.physics, crater.contains(part.physics.body.translation(), 1.05));
       }
-      if (this.breakup && this.advanceFragment(part, time)) continue;
+      if (this.breakup && !this.breakup.ground && this.advanceFragment(part, time)) continue;
       if (part.crashLoad && time >= part.crashLoad.due) {
         const hit = part.crashLoad;
         part.crashLoad = undefined;
         this.absorbLoad(part, hit, time);
       }
+      if (part.groundLoads?.length) {
+        let remaining = 0;
+        for (const pulse of part.groundLoads) {
+          if (pulse.at > time) part.groundLoads[remaining++] = pulse;
+          else if (pulse.seam.physics.joint?.isValid()) {
+            const body = part.physics.body;
+            const point = pulse.local.clone().applyQuaternion(orientation(body)).add(vec(body.translation()));
+            this.recordGroundLoad(part, { ...pulse, point }, time);
+          }
+        }
+        part.groundLoads.length = remaining;
+      }
       this.advanceSeam(part, time);
       const previousCrush = part.crush;
+      this.advanceGroundFragment(part, dt, time, environment);
       advanceBuckle(part, dt);
       if (previousCrush < CRUMPLED_THRESHOLD && part.crush >= CRUMPLED_THRESHOLD) this.onEvent?.({ type: 'crushed', section: part.name, time });
       if (part.releaseAt !== undefined && time >= part.releaseAt) {
@@ -677,9 +751,9 @@ class Aircraft {
     for (let i = 0; i < this.parts.length; i++) {
       const part = this.parts[this.colliderCursor];
       this.colliderCursor = (this.colliderCursor + 1) % this.parts.length;
-      if (part.retired || part.crush - part.colliderCrush < .17) continue;
+      if (part.retired || !hasBuckleHullUpdate(part)) continue;
       buckleCollider(part);
-      this.nextHullUpdate = time + dt * 2.9;
+      this.nextHullUpdate = time + dt * (part.groundStrain ? .9 : 2.9);
       break;
     }
   }
@@ -702,7 +776,7 @@ class Aircraft {
       for (let i = 0; i < this.parts.length && meshes; i++) {
         const part = this.parts[this.buckleCursor];
         this.buckleCursor = (this.buckleCursor + 1) % this.parts.length;
-        if (!part.retired && part.crush - part.drawnCrush >= .016) {
+        if (!part.retired && hasBuckleDrawUpdate(part)) {
           drawBuckle(part);
           meshes--;
         }

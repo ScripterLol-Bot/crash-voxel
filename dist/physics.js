@@ -1,5 +1,6 @@
 import RAPIER from 'rapier';
 import { Quaternion, Vector3 } from 'three';
+import { GroundCrushContact } from './groundCrushContact.js';
 
 export const STEP = 1 / 120;
 export const GRAVITY = 9.80665;
@@ -14,6 +15,7 @@ const CRATER = 0x0020000D;
 const SCENERY_DEBRIS = 0x00040053;
 const BREACH_DEBRIS = SHARD;
 const GROUND_FILTER = 0x0030;
+const CRATER_FILTER = 0x0020;
 const ROTATION = { x: 0, y: 0, z: 0, w: 1 };
 let initialized;
 
@@ -37,6 +39,7 @@ class Physics {
     this.world.integrationParameters.maxCcdSubsteps = 2;
     this.queue = new RAPIER.EventQueue(true);
     this.objects = new Map();
+    this.groundCrush = new GroundCrushContact(this, RAPIER, STEP);
   }
 
   addFixed(shape, position, metadata = {}) {
@@ -105,8 +108,24 @@ class Physics {
   useCrater(object, enabled) {
     const collider = object.collider;
     const groups = collider.collisionGroups();
-    const next = (groups & ~GROUND_FILTER) | (enabled ? 0x0020 : 0x0010);
+    const ground = enabled ? CRATER_FILTER : 0x0010;
+    if (object.compliantGround !== undefined) {
+      object.compliantGround = ground;
+      return;
+    }
+    const next = (groups & ~GROUND_FILTER) | ground;
     if (groups !== next) collider.setCollisionGroups(next);
+  }
+
+  setCompliantGround(object, enabled) {
+    const groups = object.collider.collisionGroups();
+    if (enabled && object.compliantGround === undefined) {
+      object.compliantGround = groups & GROUND_FILTER;
+      object.collider.setCollisionGroups(groups & ~GROUND_FILTER);
+    } else if (!enabled && object.compliantGround !== undefined) {
+      object.collider.setCollisionGroups((groups & ~GROUND_FILTER) | object.compliantGround);
+      object.compliantGround = undefined;
+    }
   }
 
   sweepTower(object, enabled) {
@@ -125,10 +144,12 @@ class Physics {
   setFreeCollision(part) {
     const role = part.part.role;
     const small = role === 'gear' || role === 'seat' || role === 'canopy';
-    const crater = (part.collider.collisionGroups() & 0x0020) !== 0;
-    part.collider.setCollisionGroups(small ? SHARD : FREE);
+    const active = part.compliantGround !== undefined;
+    const crater = ((part.compliantGround ?? part.collider.collisionGroups()) & CRATER_FILTER) !== 0;
+    const filter = small ? SHARD : FREE;
+    part.collider.setCollisionGroups(active ? filter & ~GROUND_FILTER : filter);
     if (part.part.towerSweep) this.sweepTower(part, true);
-    if (part.part.groundEntry) this.useCrater(part, crater);
+    if (part.part.groundEntry || active) this.useCrater(part, crater);
     if (small) part.body.enableCcd(false);
     part.collider.setFriction(role === 'engine' ? .84 : role === 'wing' ? .75 : role === 'gear' ? .91 : .53);
     part.collider.setRestitution(Math.min(part.collider.restitution(), role === 'engine' ? .08 : role === 'wing' ? .11 : .22));
@@ -152,9 +173,11 @@ class Physics {
     this.world.removeRigidBody(object.body);
   }
 
-  step(onContact) {
+  step(onContact, ground) {
+    const compliance = ground ? this.groundCrush.step(ground.craft, ground.terrain, ground.time) : [];
     this.world.step(this.queue);
-    const contacts = [];
+    if (ground) this.groundCrush.settle();
+    const contacts = [...compliance];
     this.queue.drainContactForceEvents((event) => {
       const a = this.objects.get(event.collider1());
       const b = this.objects.get(event.collider2());
