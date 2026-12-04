@@ -1,3 +1,4 @@
+import { OccupantRecorder } from './occupants.js';
 import { CRUMPLED_THRESHOLD } from './airframeDamage.js';
 
 const get = (id) => document.getElementById(id);
@@ -35,6 +36,7 @@ export class ImpactReport {
     this.status = get('report-status');
     this.reopen = get('report-reopen');
     this.timeline = get('impact-timeline');
+    this.zones = get('outcome-zones');
     this.deceleration = new Float32Array(DECELERATION_SAMPLES);
     for (const id of ['impact-close', 'impact-inspect']) {
       get(id).addEventListener('click', () => this.dialog.close(), { signal });
@@ -52,6 +54,7 @@ export class ImpactReport {
     if (this.first) return;
     this.first = details;
     this.craft = craft;
+    this.occupants = new OccupantRecorder(craft);
     this.elapsed = 0;
     this.contacts = 0;
     this.maxDeceleration = this.decelerationSum = this.decelerationIndex = 0;
@@ -82,11 +85,16 @@ export class ImpactReport {
     this.maxDeceleration = Math.max(this.maxDeceleration, this.decelerationSum / DECELERATION_SAMPLES);
   }
 
+  sampleOccupants(time, environment) {
+    if (!this.first || this.snapshot || time - this.first.time >= RECORD_SECONDS) return;
+    this.occupants.sample(this.craft, environment);
+  }
+
   tick(time) {
     if (!this.first || this.snapshot) return;
     this.elapsed = Math.max(0, time - this.first.time);
     if (this.elapsed >= RECORD_SECONDS) {
-      this.snapshot = reportSnapshot(this.craft);
+      this.snapshot = { ...reportSnapshot(this.craft), ...this.occupants.outcome() };
       this.status.hidden = true;
       this.show();
     } else if (this.dialog.open && time >= this.nextDraw) {
@@ -102,7 +110,7 @@ export class ImpactReport {
   }
 
   render() {
-    const snapshot = this.snapshot ?? reportSnapshot(this.craft);
+    const snapshot = this.snapshot ?? { ...reportSnapshot(this.craft), ...this.occupants.outcome() };
     const first = this.first;
     const strongest = this.strongest ?? first;
     const text = {
@@ -118,8 +126,26 @@ export class ImpactReport {
       'impact-separated': snapshot.separated,
       'impact-crushed': snapshot.crushed,
       'impact-contacts': this.contacts,
+      'outcome-aboard': snapshot.aboard,
+      'outcome-survived': snapshot.survived,
+      'outcome-uninjured': snapshot.uninjured,
+      'outcome-injured': snapshot.injured,
+      'outcome-deceased': snapshot.deceased,
     };
     for (const [id, value] of Object.entries(text)) get(id).textContent = String(value);
+    this.zones.replaceChildren(...snapshot.zones.map((zone) => {
+      const row = document.createElement('tr');
+      const name = document.createElement('th');
+      name.scope = 'row';
+      name.textContent = zone.name;
+      row.append(name);
+      for (const value of [zone.survived, zone.injured, zone.deceased]) {
+        const field = document.createElement('td');
+        field.textContent = value;
+        row.append(field);
+      }
+      return row;
+    }));
     while (this.timeline.childElementCount < this.events.length) {
       const event = this.events[this.timeline.childElementCount];
       const row = document.createElement('li');
@@ -131,9 +157,10 @@ export class ImpactReport {
   }
 
   reset() {
-    this.first = this.strongest = this.snapshot = this.craft = null;
+    this.first = this.strongest = this.snapshot = this.craft = this.occupants = null;
     this.events = [];
     this.timeline.replaceChildren();
+    this.zones.replaceChildren();
     this.status.hidden = this.reopen.hidden = true;
     if (this.dialog.open) this.dialog.close();
   }

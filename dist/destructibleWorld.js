@@ -9,6 +9,8 @@ import { FIELD_LEVEL, buildHarborAirport, ribbon } from './airfield.js';
 import { SceneryDamage } from './sceneryDamage.js';
 import { buildHarborScenery } from './harborScenery.js';
 
+import { basinHeight, buildCinderBasin } from './cinderBasin.js';
+
 const { clamp, lerp } = MathUtils;
 const HALF = 9200;
 const CUTS = 470;
@@ -46,6 +48,7 @@ const river = (z) => -1130 + 180 * Math.sin(z * .00116);
 const valley = (z) => 276 * Math.sin(z * .0011) + 135 * Math.sin(z * .00232);
 
 function terrainHeight(map, x, z) {
+  if (map === 'basin') return basinHeight(x, z, fbm);
   if (map === 'coast') {
     const shore = coastLine(z) - x;
     const depth = lerp(-130, -10, smooth(-465, -24, shore));
@@ -72,6 +75,11 @@ function terrainHeight(map, x, z) {
 
 function terrainTint(map, x, y, z, slope) {
   const mottled = fbm(x / 120, z / 120);
+  if (map === 'basin') {
+    const band = Math.sin(y * .135 + mottled * 2.4) * .5 + .5;
+    return new Color('#d7b583').lerp(new Color('#8c5037'), smooth(54, 174, y) * (.6 + band * .36))
+      .lerp(new Color('#6d4b3b'), smooth(.35, 1.08, slope) * .37);
+  }
   if (map === 'alpine') {
     const stratum = .5 + .5 * Math.sin(y * .026 + x * .006 + z * .002 + mottled * 4);
     const rock = new Color('#504e4b').lerp(new Color('#8b8b88'), mottled * .53 + stratum * .27);
@@ -172,6 +180,7 @@ export const spawnFor = (map) => ({
   coast: new Vector3(-103, 228, 1830),
   city: new Vector3(-810, 365, 1800),
   alpine: new Vector3(70, 1045, 2540),
+  basin: new Vector3(-330, 305, 1710),
 })[map].clone();
 
 export class Environment {
@@ -185,10 +194,11 @@ export class Environment {
     this.materials = new Map();
     this.damage = new SceneryDamage(this);
     this.makeTerrain();
-    if (map !== 'alpine') this.makeWater();
+    if (map === 'city' || map === 'coast') this.makeWater();
     if (map === 'coast') this.makeAirport();
     if (map === 'city') this.makeCity();
     if (map === 'alpine') this.makeAlpine();
+    if (map === 'basin') buildCinderBasin(this, hash);
     this.commitBatches();
   }
 

@@ -1,6 +1,7 @@
 """Generate the flight meshes and transparent roster artwork with Blender."""
 import json
 import math
+import sys
 from pathlib import Path
 
 import bmesh
@@ -181,6 +182,7 @@ def build_aircraft(spec):
     radius, length, span = (spec[k] for k in ("radius", "length", "span"))
     is_jet = spec["id"] == "vortex"
     high = spec.get("highWing", False)
+    rear_engines = is_jet or spec.get("rearEngines", False)
     skin = material("Painted aluminum", spec["finish"], .46, .31)
     stripe = material("Livery pinstripe", spec["accent"], .36, .32)
     belly = material("Anodized underside", "#687586", .58, .42)
@@ -214,7 +216,7 @@ def build_aircraft(spec):
         loft(name + " pressure shell",
              [(y * length - origin, r * radius, r * radius * (.77 if is_jet else 1), z * radius) for y, r, z in rings],
              part, [skin, stripe, belly], stripes=True)
-        if not is_jet and spec["id"] != "titan":
+        if not is_jet and spec["id"] not in ("titan", "wren"):
             count = max(3, round((rings[-1][0] - rings[0][0]) * length / 1.1))
             for j in range(count):
                 y = rings[0][0] + (j + .5) / count * (rings[-1][0] - rings[0][0])
@@ -224,6 +226,9 @@ def build_aircraft(spec):
                     oval("Cabin porthole", part, (sign * radius * .963, y * length - origin, radius * .30),
                          (.052 * radius, .093 * radius, .097 * radius), glass)
     detail_shell(spec, parts, profiles, skin, stripe, glass, steel)
+    if spec["engines"] == 1:
+        oval("Trainer canopy", parts["forward"], (0, -.045 * length, radius * .85),
+             (.82 * radius, .19 * length, .61 * radius), glass)
     if is_jet:
         canopy = group("P_canopy", main, (0, length * .174, radius * .64))
         oval("Bubble canopy", canopy, (0, 0, 0), (radius * .73, length * .105, radius * .58), glass)
@@ -266,8 +271,8 @@ def build_aircraft(spec):
         wing("Outboard aileron", [(0, 0, root * .12, 0), (side * span * .18, -sweep * .37 + root * .22, tip * .34, .27 * radius)], aileron, belly, thickness=.06)
         oval("Navigation lamp", outer, (side * span * .498 - out_x, wing_le - sweep - tip * .28 - out_y, wing_y + .58 * radius - out_z),
              (radius * .085, radius * .15, radius * .065), red if side < 0 else green)
-        tail_y = -length * .371
-        tail_z = radius * (1.93 if spec["id"] == "titan" else .44)
+        tail_y = -length * (.400 if spec.get("tTail") else .371)
+        tail_z = length * .153 + radius * .61 if spec.get("tTail") else radius * (1.93 if spec["id"] == "titan" else .44)
         tail = group("P_stabilizer_" + label, main, (side * spec["tail"] * .40, tail_y, tail_z))
         wing("Horizontal stabilizer skin", [(-tail.location.x, length * .035, length * .15, 0),
              (side * spec["tail"] - tail.location.x, -length * .043, length * .051, radius * .23)], tail, skin, thickness=.07)
@@ -283,45 +288,51 @@ def build_aircraft(spec):
         rudder = group("A_rudder" + (f"_{index + 1}" if is_jet else ""), tailfin, (0, -.097 * length, .16 * height))
         wing("Rudder", [(0, 0, .035 * length, 0), (.78 * height, .008 * length, .014 * length, 0)], rudder, stripe, True, .08)
         oval("Tail strobe", tailfin, (0, -.055 * length, height), (.11 * radius, .13 * radius, .09 * radius), white)
-    factors = (.21, .352) if spec["engines"] == 4 else ((.075,) if is_jet else (.214,))
-    for side, label in [(-1, "left"), (1, "right")]:
-        for index, factor in enumerate(factors, 1):
-            er, el = spec["engineRadius"], spec["engineLength"]
-            engine = group(f"P_engine_{label}_{index}", main,
-                           (side * span * factor, -length * .345 if is_jet else wing_le - sweep * factor * 1.8,
-                            radius * (-.16 if is_jet else .02 if high else -.86) - (0 if is_jet else er * .64)))
-            loft("Nacelle cowling", [(el * -.55, er * .63, er * .62, 0), (el * -.30, er * .95, er * .93, 0),
-                 (el * .26, er * 1.01, er * .98, 0), (el * .46, er * .92, er * .92, 0),
-                 (el * .51, er * .80, er * .80, 0), (el * .42, er * .73, er * .73, 0),
-                 (el * .04, er * .68, er * .68, 0)], engine, [skin], count=56, caps=False)
-            loft("Intake metallic rim", [(el * .469, er * .908, er * .908, 0),
-                 (el * .506, er * .837, er * .837, 0), (el * .504, er * .782, er * .782, 0),
-                 (el * .452, er * .739, er * .739, 0)], engine, [steel], count=72, caps=False)
-            loft("Exhaust sleeve", [(el * -.56, er * .638, er * .626, 0), (el * -.51, er * .69, er * .68, 0),
-                 (el * -.565, er * .53, er * .52, 0)], engine, [inner], count=56, caps=False)
-            oval("Dark inlet", engine, (0, el * .075, 0), (er * .74, el * .11, er * .74), inner)
-            oval("Fan spinner", engine, (0, el * .31, 0), (er * .16, el * .20, er * .16), steel)
-            if not is_jet:
-                wing("Nacelle pylon", [(0, el * .14, el * .57, 0), (er * 1.44, -el * .07, el * .45, 0)],
-                     engine, skin, True, .09)
-            if spec.get("prop"):
-                prop = group("A_prop_" + label, engine, (0, el * .54, 0))
-                for b in range(3):
-                    a = b * math.tau / 3
-                    blade = oval("Propeller blade", prop, (math.sin(a) * er * 1.47, 0, math.cos(a) * er * 1.47),
-                                 (er * .22, er * .078, er * 1.40), inner)
-                    blade.rotation_euler.y = a
-                    cap = oval("Propeller caution tip", prop, (math.sin(a) * er * 2.56, 0, math.cos(a) * er * 2.56),
-                               (er * .13, er * .067, er * .31), stripe)
-                    cap.rotation_euler.y = a
-            else:
-                for b in range(25):
-                    a = b * math.tau / 25
-                    vane = oval("Fan blade", engine, (math.sin(a) * er * .46, el * .242, math.cos(a) * er * .46),
-                                (er * .065, er * .065, er * .24), steel)
-                    vane.rotation_euler.y = a + .33
-                oval("Exhaust throat", engine, (0, -el * .53, 0), (er * .53, el * .068, er * .53),
-                     burner if is_jet else inner)
+    er, el = spec["engineRadius"], spec["engineLength"]
+    factors = (.21, .352) if spec["engines"] == 4 else ((.075,) if is_jet else (.084,) if rear_engines else (.214,))
+    engine_positions = [
+        (f"{label}_{index}", (side * span * factor,
+         -length * .345 if rear_engines else wing_le - sweep * factor * 1.8,
+         radius * (-.16 if is_jet else .24 if rear_engines else .02 if high else -.86) - (0 if rear_engines else er * .64)))
+        for side, label in [(-1, "left"), (1, "right")]
+        for index, factor in enumerate(factors, 1)
+    ]
+    if spec["engines"] == 1:
+        engine_positions = [("front", (0, length * .482, -radius * .15))]
+    for label, position in engine_positions:
+        engine = group(f"P_engine_{label}", main, position)
+        loft("Nacelle cowling", [(el * -.55, er * .63, er * .62, 0), (el * -.30, er * .95, er * .93, 0),
+             (el * .26, er * 1.01, er * .98, 0), (el * .46, er * .92, er * .92, 0),
+             (el * .51, er * .80, er * .80, 0), (el * .42, er * .73, er * .73, 0),
+             (el * .04, er * .68, er * .68, 0)], engine, [skin], count=56, caps=False)
+        loft("Intake metallic rim", [(el * .469, er * .908, er * .908, 0),
+             (el * .506, er * .837, er * .837, 0), (el * .504, er * .782, er * .782, 0),
+             (el * .452, er * .739, er * .739, 0)], engine, [steel], count=72, caps=False)
+        loft("Exhaust sleeve", [(el * -.56, er * .638, er * .626, 0), (el * -.51, er * .69, er * .68, 0),
+             (el * -.565, er * .53, er * .52, 0)], engine, [inner], count=56, caps=False)
+        oval("Dark inlet", engine, (0, el * .075, 0), (er * .74, el * .11, er * .74), inner)
+        oval("Fan spinner", engine, (0, el * .31, 0), (er * .16, el * .20, er * .16), steel)
+        if not rear_engines and spec["engines"] > 1:
+            wing("Nacelle pylon", [(0, el * .14, el * .57, 0), (er * 1.44, -el * .07, el * .45, 0)],
+                 engine, skin, True, .09)
+        if spec.get("prop"):
+            prop = group("A_prop_" + label, engine, (0, el * .54, 0))
+            for b in range(3):
+                a = b * math.tau / 3
+                blade = oval("Propeller blade", prop, (math.sin(a) * er * 1.47, 0, math.cos(a) * er * 1.47),
+                             (er * .22, er * .078, er * 1.40), inner)
+                blade.rotation_euler.y = a
+                cap = oval("Propeller caution tip", prop, (math.sin(a) * er * 2.56, 0, math.cos(a) * er * 2.56),
+                           (er * .13, er * .067, er * .31), stripe)
+                cap.rotation_euler.y = a
+        else:
+            for b in range(25):
+                a = b * math.tau / 25
+                vane = oval("Fan blade", engine, (math.sin(a) * er * .46, el * .242, math.cos(a) * er * .46),
+                            (er * .065, er * .065, er * .24), steel)
+                vane.rotation_euler.y = a + .33
+            oval("Exhaust throat", engine, (0, -el * .53, 0), (er * .53, el * .068, er * .53),
+                 burner if is_jet else inner)
     for name, x, y in [("nose", 0, length * .293), ("left", -radius * 1.28, -length * .078),
                        ("right", radius * 1.28, -length * .078)]:
         gear = group(f"P_gear_{name}", main, (x, y, -.73 * radius))
@@ -376,7 +387,7 @@ def render_thumbnail(spec):
     camera.location = (scale * 1.25, scale * 1.58, scale * .86)
     camera.rotation_euler = (-camera.location).to_track_quat("-Z", "Y").to_euler()
     camera_data.type = "ORTHO"
-    camera_data.ortho_scale = scale * 1.10
+    camera_data.ortho_scale = scale * (1.27 if spec.get("tTail") else 1.10)
     scene.camera = camera
     scene.render.film_transparent = True
     scene.render.resolution_x = 432
@@ -388,7 +399,10 @@ def render_thumbnail(spec):
     bpy.ops.render.render(write_still=True)
 
 
+selected = set(sys.argv[sys.argv.index("--") + 1:]) if "--" in sys.argv else set()
 for definition in ROSTER:
+    if selected and definition["id"] not in selected:
+        continue
     bpy.ops.wm.read_factory_settings(use_empty=True)
     build_aircraft(definition)
     merge_static_meshes()

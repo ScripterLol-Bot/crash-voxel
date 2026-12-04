@@ -44,41 +44,47 @@
           <button id="nav-controls"><svg><use href="#i-gamepad"></use></svg>Controls</button>
         </nav>
         <div class="bar-end">
-          <span class="status"><i></i> SIM READY</span>
           <button class="icon-button" id="nav-settings" aria-label="Settings" title="Settings"><svg><use href="#i-settings"></use></svg></button>
         </div>
       </div>
     </header>
     <main class="shell">
-      <div class="page-heading">
-        <div><div class="micro orange eyebrow"><span></span> SIMULATION CONTROL</div><h1>Flight Deck</h1></div>
-        <div class="heading-detail"><svg><use href="#i-gamepad"></use></svg><span>Keyboard · Gamepad · Touch</span></div>
-      </div>
-      <div class="dashboard">
-        <section class="hero" aria-labelledby="hero-heading">
+      <div class="dispatch">
+        <section class="hero" aria-labelledby="deck-title">
           <div class="hero-art"></div>
-          <div class="hero-top"><span><i></i> FREE FLIGHT</span><span class="hero-marks" aria-hidden="true">＋</span></div>
           <div class="hero-content">
-            <h2 id="hero-heading">FLIGHT<br><em>SANDBOX</em></h2>
-            <p>Choose your aircraft and environment. Fly, land, and see how your airframe holds up.</p>
-            <button type="button" class="primary" id="launch"><svg><use href="#i-plane"></use></svg> Launch Simulation <svg class="button-arrow"><use href="#i-arrow"></use></svg></button>
+            <h1 id="deck-title">Flight Deck</h1>
+            <p>Pick an airframe and an environment, then take control.</p>
           </div>
-          <div class="hero-index micro"><svg><use href="#i-pin"></use></svg> <span id="hero-location">HARBOR POINT</span></div>
         </section>
+        <section class="flight-plan" aria-labelledby="plan-heading">
+          <h2 id="plan-heading">Flight plan</h2>
+          <div class="plan-main">
+            <img id="plan-image" alt="" hidden>
+            <div>
+              <strong id="plan-plane">Loading aircraft…</strong>
+              <span id="plan-type"></span>
+            </div>
+          </div>
+          <dl>
+            <div><dt>Environment</dt><dd id="hero-location"></dd></div>
+            <div><dt>Weather</dt><dd id="plan-weather"></dd></div>
+            <div><dt>Graphics</dt><dd id="plan-quality"></dd></div>
+          </dl>
+          <button type="button" class="primary" id="launch" disabled><svg><use href="#i-plane"></use></svg> Launch Simulation <svg class="button-arrow"><use href="#i-arrow"></use></svg></button>
+        </section>
+      </div>
+      <div class="selection">
         <section class="hangar" id="hangar" aria-labelledby="hangar-heading">
-          <header class="panel-heading">
-            <div class="micro orange"><svg><use href="#i-plane"></use></svg> HANGAR</div>
-            <h2 id="hangar-heading">Select Aircraft</h2>
-            <p>Choose an airframe for this flight.</p>
-          </header>
+          <header class="section-heading"><h2 id="hangar-heading">Aircraft</h2><span id="fleet-count"></span></header>
           <div id="aircraft-options" class="aircraft-options" role="group" aria-label="Aircraft"></div>
         </section>
+        <section class="maps" aria-labelledby="maps-heading">
+          <header class="section-heading"><h2 id="maps-heading">Environments</h2></header>
+          <div id="map-options" class="map-options" role="group" aria-label="Environments"></div>
+        </section>
       </div>
-      <section class="maps" aria-labelledby="maps-heading">
-        <header class="section-heading"><div><div class="micro orange eyebrow"><span></span> WORLD SELECT</div><h2 id="maps-heading">Environments</h2></div><span class="micro map-count">03 ENVIRONMENTS</span></header>
-        <div id="map-options" class="map-options" role="group" aria-label="Environments"></div>
-      </section>
-      <footer class="deck-footer"><span>FAULTLINE FLIGHT</span><button id="footer-controls">Flight controls <svg><use href="#i-arrow"></use></svg></button></footer>
+      <footer class="deck-footer"><button id="footer-controls">Flight controls <svg><use href="#i-arrow"></use></svg></button></footer>
       <div class="launch-state" role="status" id="launch-state" hidden></div>
     </main>
   </div>
@@ -128,6 +134,27 @@
         <h2 id="impact-title">Impact analysis</h2><p id="impact-flight"></p></div>
       <button id="impact-close" type="button" class="icon-button" aria-label="Close impact report"><svg><use href="#i-close"></use></svg></button>
     </header>
+    <section class="impact-section" aria-labelledby="occupant-title">
+      <div class="impact-section-head"><h3 id="occupant-title">Occupant outcomes</h3><span class="impact-window">Fictional simulation</span></div>
+      <div class="outcome-grid">
+        <div><strong id="outcome-aboard">0</strong><span>Aboard</span></div>
+        <div><strong id="outcome-survived">0</strong><span>Survived</span></div>
+        <div><strong id="outcome-injured">0</strong><span>Injured</span></div>
+        <div><strong id="outcome-deceased">0</strong><span>Deceased</span></div>
+      </div>
+      <p class="outcome-note"><b id="outcome-uninjured">0</b> uninjured. Survival includes injured occupants.</p>
+      <details class="outcome-method">
+        <summary>Cabin zones and calculation</summary>
+        <p>Each zone uses its recorded acceleration, airframe damage, and time exposed to fire or water.</p>
+        <table>
+          <thead><tr><th scope="col">Zone</th><th scope="col">Survived</th><th scope="col">Injured</th><th scope="col">Deceased</th></tr></thead>
+          <tbody id="outcome-zones"></tbody>
+        </table>
+      </details>
+      <details class="outcome-method"><summary>How outcomes are calculated</summary>
+        <p>The game tracks impact loads, cabin deformation, and nearby fire or water in each occupied section during the report window.</p>
+      </details>
+    </section>
     <section class="impact-section impact-data" aria-labelledby="airframe-title">
       <div class="impact-section-head"><h3 id="airframe-title">Flight and airframe</h3><span id="impact-window"></span></div>
       <dl>

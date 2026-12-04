@@ -1,6 +1,6 @@
 # Faultline Flight
 
-Faultline Flight is a browser flight and destruction sandbox set in three fictional environments. It uses Three.js for rendering, Rapier 3D WASM for rigid-body physics, Web Audio for sound, and Blender 5.3 for the four airframes
+Faultline Flight is a browser flight and destruction sandbox set in four fictional environments. It uses Three.js for rendering, Rapier 3D WASM for rigid-body physics, Web Audio for sound, and Blender for the six airframes
 
 ```text
 crash-voxel/
@@ -17,10 +17,12 @@ crash-voxel/
 │   ├── airframeDamage.js
 │   ├── airfield.js
 │   ├── harborScenery.js
+│   ├── cinderBasin.js
 │   ├── destructibleWorld.js
 │   ├── sceneryDamage.js
 │   ├── shards.js
 │   ├── impactReport.js
+│   ├── occupants.js
 │   ├── particles.js
 │   ├── audio.js
 │   ├── inputControls.js
@@ -35,7 +37,12 @@ crash-voxel/
 │       ├── kestrel.glb
 │       ├── kestrel.png
 │       ├── titan.glb
-│       └── titan.png
+│       ├── titan.png
+│       ├── meridian.glb
+│       ├── meridian.png
+│       ├── wren.glb
+│       ├── wren.png
+│       └── cinder-basin.webp
 └── tools/
     ├── build_airframes.py
     └── serve.mjs
@@ -78,15 +85,15 @@ Open **Settings → Graphics quality** and select **Low Quality** to reduce reso
 - A 120 Hz fixed step integrates gravity, aerodynamic forces, joint loads, suspension, and impacts. The wings model delayed stall and recovery separately on each side, with ground effect and propeller slipstream at low speed.
 - Hard contacts deform the skin and advance a crush front through neighboring airframe sections. In a steep, high-speed ground impact, the airframe absorbs energy through progressive collapse and sheds panels as it folds.
 - Harbor Point has a continuous taxiway, runway exits, stand markings, a graded apron, a container port, and a coastal town. Along the shoreline, buoyancy and drag build as each part enters the water, with separate splash, wake, and impact responses.
-- Glass District has lit façades, plazas, and river crossings. Small fragments chip the visible façade. Large collisions release nearby pieces in stages. Coldfall Range has a river, wooded slopes, rock bands, and snowfields.
+- Glass District has lit façades, plazas, and river crossings. Small fragments chip the visible façade. Large collisions release nearby pieces in stages. Coldfall Range has a river, wooded slopes, rock bands, and snowfields. Cinder Basin has desert mesas, a dry wash, a test runway, and range facilities.
 - Three.js renders metallic and roughness materials, cascaded shadows, procedural cloud layers, water, bloom, and four camera modes. Audio uses oscillators and filtered noise. Spoken warnings use the browser’s speech synthesis when available.
-- Impact Analysis records four seconds of simulation after a substantial impact. Open it from the flight view for live readings, or wait for the completed report with speed, pitch, peak deceleration, impact impulse, structural damage, and an event timeline.
+- Impact Analysis records four seconds of simulation after a substantial impact. Open it from the flight view for live readings, or wait for the completed report with speed, pitch, peak deceleration, impact impulse, structural damage, and an event timeline. The fictional occupant model uses each occupied cabin zone’s recorded acceleration, deformation, damage, and exposure to fire or water. The per-zone and overall counts are repeatable for the same flight data.
 
 Aircraft and structural coefficients are tuned for fictional game scenarios. Rigid-body joints drive fracture, and the renderer deforms the affected meshes.
 
 ## Regenerate airframes
 
-The game already includes the exported GLBs and roster thumbnails. To edit geometry, change the Blender generator or the aircraft definitions, then rerun the exporter with Blender 5.3.
+The game already includes the exported GLBs and roster thumbnails. To regenerate them, run the Blender exporter. Pass airframe IDs after `--` to export selected aircraft.
 
 ```powershell
 & 'C:/Program Files/Blender Foundation/Blender 5.3/blender.exe' --background --factory-startup --python-exit-code 1 --python tools/build_airframes.py

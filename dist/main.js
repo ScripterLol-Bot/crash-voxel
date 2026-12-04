@@ -1,9 +1,10 @@
 const get = (id) => document.getElementById(id);
 const icon = (name) => '<svg aria-hidden="true"><use href="#i-' + name + '"></use></svg>';
 const maps = [
-  { id: 'city', name: 'Glass District', description: 'Metropolis', icon: 'city', position: '0%' },
-  { id: 'coast', name: 'Harbor Point', description: 'Airport, cargo port & coastal town', icon: 'runway', position: '50%' },
-  { id: 'alpine', name: 'Coldfall Range', description: 'Alpine mountains', icon: 'mountain', position: '100%' },
+  { id: 'city', name: 'Glass District', description: 'Towers and river bridges', icon: 'city', position: '0%' },
+  { id: 'coast', name: 'Harbor Point', description: 'Airport and cargo port', icon: 'runway', position: '50%' },
+  { id: 'alpine', name: 'Coldfall Range', description: 'Snowfields and ravines', icon: 'mountain', position: '100%' },
+  { id: 'basin', name: 'Cinder Basin', description: 'Desert mesas and a test airstrip', icon: 'runway' },
 ];
 const preferences = { aircraft: 'atlas', map: 'coast', weather: 'clear', sun: 'golden', quality: 'standard', autoCamera: true, sound: true };
 try {
@@ -31,8 +32,23 @@ for (const [key, id] of [['weather', 'weather'], ['sun', 'sun'], ['quality', 'qu
   control[property] = preferences[key];
   control.addEventListener('change', () => {
     preferences[key] = control[property];
+    updateFlightPlan();
     save();
   });
+}
+
+function updateFlightPlan() {
+  const map = maps.find((item) => item.id === preferences.map);
+  const plane = roster.find((item) => item.id === preferences.aircraft);
+  get('hero-location').textContent = map?.name ?? '';
+  get('plan-weather').textContent = get('weather').selectedOptions[0]?.text ?? '';
+  get('plan-quality').textContent = get('quality').selectedOptions[0]?.text ?? '';
+  if (!plane) return;
+  get('plan-image').src = './assets/' + plane.id + '.png';
+  get('plan-image').hidden = false;
+  get('plan-plane').textContent = plane.name;
+  const seats = Object.values(plane.seats).reduce((sum, count) => sum + count, 0);
+  get('plan-type').textContent = plane.type + ' · ' + seats + ' aboard';
 }
 
 function attachChoices(container, items, preference, html) {
@@ -48,7 +64,7 @@ function attachChoices(container, items, preference, html) {
     button.addEventListener('click', () => {
       preferences[preference] = item.id;
       for (const sibling of container.children) sibling.setAttribute('aria-pressed', String(sibling === button));
-      get('hero-location').textContent = maps.find((map) => map.id === preferences.map).name.toUpperCase();
+      updateFlightPlan();
       save();
     });
     container.append(button);
@@ -57,7 +73,7 @@ function attachChoices(container, items, preference, html) {
 
 attachChoices(get('map-options'), maps, 'map', (map) => '<span class="map-copy">' + icon(map.icon)
   + '<strong>' + map.name + '</strong><small>' + map.description + '</small></span>');
-get('hero-location').textContent = maps.find((map) => map.id === preferences.map).name.toUpperCase();
+updateFlightPlan();
 get('launch').disabled = true;
 const rosterReady = fetch(new URL('./assets/airframes.json', import.meta.url)).then((response) => {
   if (!response.ok) throw new Error('The aircraft catalog could not be loaded.');
@@ -67,6 +83,8 @@ const rosterReady = fetch(new URL('./assets/airframes.json', import.meta.url)).t
   attachChoices(get('aircraft-options'), roster, 'aircraft', (plane) => '<span class="aircraft-thumb"><img alt="" src="./assets/'
     + plane.id + '.png"></span><span class="aircraft-copy"><strong>' + plane.name
     + '</strong><small>' + plane.type + '</small></span>');
+  get('fleet-count').textContent = roster.length + ' airframes';
+  updateFlightPlan();
   get('launch').disabled = false;
 }).catch((error) => message(error.message));
 

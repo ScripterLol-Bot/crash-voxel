@@ -16,6 +16,7 @@ import { FlightAudio } from './audio.js';
 import { InputControls } from './inputControls.js';
 import { ImpactReport } from './impactReport.js';
 import { isRunwayContact } from './airfield.js';
+import { isBasinRunwayContact } from './cinderBasin.js';
 
 const get = (id) => document.getElementById(id);
 const { clamp, radToDeg } = T.MathUtils;
@@ -70,7 +71,7 @@ function lighting(scene, camera, renderer, mode, map, lowQuality) {
   const color = new T.Color(mode === 'dusk' ? '#ffd0a9' : mode === 'day' ? '#fff5dd' : '#ffd2a0');
   const elevation = mode === 'day' ? .89 : mode === 'dusk' ? .085 : .31;
   const sun = new T.Vector3(-.94, elevation, .31).normalize();
-  scene.fog = new T.FogExp2(mode === 'dusk' ? '#7d91a4' : map === 'alpine' ? '#b2c4ce' : '#b4c9d3', map === 'city' ? .000159 : .000124);
+  scene.fog = new T.FogExp2(mode === 'dusk' ? '#7d91a4' : map === 'alpine' ? '#b2c4ce' : map === 'basin' ? '#d1b7a2' : '#b4c9d3', map === 'city' ? .000159 : .000124);
   const hemisphere = new T.HemisphereLight(mode === 'dusk' ? '#9bb4ec' : '#c5dbfa', '#77766a', mode === 'dusk' ? .96 : 1.23);
   scene.add(hemisphere);
   if (lowQuality) {
@@ -341,7 +342,9 @@ export async function startSimulation({ aircraft, map, options, context, returnT
     const contact = point ?? vec(source.body.worldCom());
     if (!point && other.type === 'terrain') contact.y = Math.max(environment.height(contact.x, contact.z), contact.y - aircraft.radius * .7);
     velocityAt(source, contact, contactVelocity).sub(velocityAt(other, contact, otherVelocity));
-    const ground = map.id === 'coast' && isRunwayContact(contact) ? 'Runway' : 'Ground';
+    let ground = 'Ground';
+    if (map.id === 'coast' && isRunwayContact(contact)) ground = 'Runway';
+    if (map.id === 'basin' && isBasinRunwayContact(contact)) ground = 'Basin runway';
     const surface = other.surface ?? (other.type === 'terrain' ? ground : other.section ? 'Structure' : 'Debris');
     craft.hit(source.part, impulse, contact, t, false, {
       surface, velocity: source.part.entryVelocity, relative: contactVelocity, normal,
@@ -391,6 +394,7 @@ export async function startSimulation({ aircraft, map, options, context, returnT
     }
     oldVelocity = velocity;
     craft.structure(STEP, load, t, environment);
+    report.sampleOccupants(t, environment);
     environment.update(STEP);
     if (aircraft.id === 'vortex' && aero.rpm > .84 && t % .027 < STEP) {
       for (const part of craft.parts) {

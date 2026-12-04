@@ -140,7 +140,12 @@ export async function loadAircraft({ scene, physics, spec, spawn, prepareMateria
     if (role === 'nose' || role === 'canopy' || role === 'seat') parentId = 'forward';
     if (role === 'fin' || role === 'stabilizer') parentId = 'aft';
     if (role === 'wing' && subtype === 'outer') parentId = 'wing_inner_' + side;
-    if (role === 'engine') parentId = spec.id === 'vortex' ? 'aft' : 'wing_' + (side === '2' ? 'outer_' : 'inner_') + subtype;
+    if (role === 'engine') {
+      if (subtype === 'front') parentId = 'nose';
+      else if (spec.id === 'vortex' || spec.rearEngines) parentId = 'aft';
+      else parentId = 'wing_' + (side === '2' ? 'outer_' : 'inner_') + subtype;
+    }
+    if (role === 'stabilizer' && spec.tTail) parentId = 'fin';
     if (role === 'gear' && subtype === 'nose') parentId = 'forward';
     const parent = aircraft.byId.get(parentId) ?? aircraft.root;
     part.parent = parent;
