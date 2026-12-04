@@ -125,9 +125,10 @@ class Physics {
   setFreeCollision(part) {
     const role = part.part.role;
     const small = role === 'gear' || role === 'seat' || role === 'canopy';
+    const crater = (part.collider.collisionGroups() & 0x0020) !== 0;
     part.collider.setCollisionGroups(small ? SHARD : FREE);
     if (part.part.towerSweep) this.sweepTower(part, true);
-    if (part.part.groundEntry) this.useCrater(part, true);
+    if (part.part.groundEntry) this.useCrater(part, crater);
     if (small) part.body.enableCcd(false);
     part.collider.setFriction(role === 'engine' ? .84 : role === 'wing' ? .75 : role === 'gear' ? .91 : .53);
     part.collider.setRestitution(Math.min(part.collider.restitution(), role === 'engine' ? .08 : role === 'wing' ? .11 : .22));

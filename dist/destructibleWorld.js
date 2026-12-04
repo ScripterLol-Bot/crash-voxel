@@ -12,6 +12,7 @@ import { GroundCrater } from './groundCrater.js';
 
 import { basinHeight, buildCinderBasin } from './cinderBasin.js';
 import { SceneryTiles, buildJayaHeights, cityCanal, populateScenery } from './sceneryDetails.js';
+import { SkidMarks } from './groundImpact.js';
 
 const { clamp, lerp } = MathUtils;
 const HALF = 9200;
@@ -214,18 +215,17 @@ export class Environment {
     this.tiles = new SceneryTiles(scene, lowQuality);
     this.materials = new Map();
     this.crater = new GroundCrater(this);
+    this.skidMarks = new SkidMarks(this);
     this.damage = new SceneryDamage(this);
     this.makeTerrain();
     if (map === 'city' || map === 'coast') this.makeWater();
     if (map === 'coast') this.makeAirport();
-    if (map === 'city') {
-      this.makeCity();
-      this.damage.towers.commit();
-    }
+    if (map === 'city') this.makeCity();
     if (map === 'alpine') this.makeAlpine();
     if (map === 'basin') buildCinderBasin(this, hash);
     if (map === 'jaya') buildJayaHeights(this, hash);
     else populateScenery(this, hash, coastLine, river, valley);
+    this.damage.towers?.commit();
     this.commitBatches();
   }
 
@@ -336,6 +336,18 @@ export class Environment {
 
   surfaceHeight(x, z) {
     return this.sampleTerrain(x, z, this.lowQuality ? 2 : 1);
+  }
+
+  foundation(x, z, width, depth, material) {
+    const ground = [this.surfaceHeight(x, z), this.height(x, z)];
+    for (const dx of [-width / 2, width / 2]) {
+      for (const dz of [-depth / 2, depth / 2]) ground.push(this.surfaceHeight(x + dx, z + dz), this.height(x + dx, z + dz));
+    }
+    const bottom = Math.min(...ground) - .32;
+    const floor = Math.max(...ground) + .10;
+    if (floor - bottom <= .6) return floor - .16;
+    this.box([x, (bottom + floor) / 2, z], [width, floor - bottom, depth], material, 'concrete');
+    return floor;
   }
 
   sampleTerrain(x, z, detail) {
@@ -468,7 +480,7 @@ export class Environment {
         this.box([x, ground, z], [117, .26, 116], plaza ? '#596b48' : '#7b7f77', 'concrete');
         if (plaza) {
           this.box([x, 12.7, z], [102, .20, 5.5], '#a6a394', 'concrete');
-          this.box([x, 12.7, z], [5.5, .20, 96], '#a6a394', 'concrete');
+          for (const side of [-1, 1]) this.box([x, 12.7, z + side * 25.375], [5.5, .20, 45.25], '#a6a394', 'concrete');
           for (let k = 0; k < 12; k++) {
             this.batch('city gardens', shrubs, foliage, [x + (hash(i, k + j) - .5) * 94, 15.4,
               z + (hash(j, k + i) - .5) * 92], [1.5, 1.22, 1.5]);
@@ -502,14 +514,15 @@ export class Environment {
             this.box([cx, ground + height + 25.5, cz], [.78, 17, .78], '#495260', 'concrete');
             this.box([cx, ground + height + 34.3, cz], [.89, .90, .89], '#ff6c52', 'light');
           }
-          if (core > .30 && hash(i + 3, j + 35) > .42) {
+          if (core > .30 && hash(i + 3, j + 35) > .42
+              && (Math.abs(cx - x + 34) > width * .5 + 16 || Math.abs(cz - z - 36) > depth * .5 + 13)) {
             this.section([x - 34, 21, z + 36], [28, 17.2, 23], '#a69886', 'concrete', .82);
           }
         }
 
         const roadX = x + 71, roadZ = z + 72;
         this.box([roadX, 12.46, z], [21, .22, 144], '#383f44', 'concrete');
-        this.box([x, 12.46, roadZ], [142, .22, 21], '#383f44', 'concrete');
+        this.box([x, 12.46, roadZ], [121, .22, 21], '#383f44', 'concrete');
         for (const n of [-47, -24, 0, 24, 47]) {
           this.box([roadX, 12.58, z + n], [.27, .03, 11], '#bfaa72', 'concrete');
           this.box([x + n, 12.58, roadZ], [11, .03, .27], '#bfaa72', 'concrete');

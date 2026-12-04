@@ -17,7 +17,6 @@ import { FlightFailures } from './flightFailures.js';
 import { FlightAudio } from './audio.js';
 import { InputControls } from './inputControls.js';
 import { ImpactReport } from './impactReport.js';
-import { isRunwayContact } from './airfield.js';
 import { isBasinRunwayContact } from './cinderBasin.js';
 
 const get = (id) => document.getElementById(id);
@@ -387,7 +386,7 @@ export async function startSimulation({ aircraft, map, options, context, returnT
     if (!point && other.type === 'terrain') contact.y = Math.max(environment.height(contact.x, contact.z), contact.y - aircraft.radius * .7);
     velocityAt(source, contact, contactVelocity).sub(velocityAt(other, contact, otherVelocity));
     let ground = 'Ground';
-    if (map.id === 'coast' && isRunwayContact(contact)) ground = 'Runway';
+    if (map.id === 'coast') ground = environment.airportSurface(contact) ?? ground;
     if (map.id === 'basin' && isBasinRunwayContact(contact)) ground = 'Basin runway';
     const surface = other.surface ?? (other.type === 'terrain' ? ground : other.section ? 'Structure' : 'Debris');
     const structure = !!other.section || other.type === 'scenery';

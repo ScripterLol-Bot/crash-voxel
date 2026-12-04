@@ -7,6 +7,7 @@ const UP = new Vector3(0, 1, 0);
 const palette = Object.fromEntries(Object.entries({
   flame: '#ff7739', spark: '#ffc382', smoke: '#343b42', dust: '#a4947e', glass: '#b8e4f0', grit: '#777d83',
   spray: '#d2e7f0', vapor: '#d2dae1', burner: '#7ba9ff', embers: '#ff3214', metal: '#a8a1a0',
+  soil: '#c9a879', runwayDust: '#a0a1a0',
 }).map(([key, color]) => [key, new Color(color)]));
 
 const MIN_DISTANCE = 4;
@@ -50,9 +51,15 @@ function batch(scene, capacity) {
         vec2 q=vuv*2.-1.;
         float edge=dot(q,q);
         if (edge >= 1.) discard;
-        float seed=abs(data.z)*6.283;
+        float seed=fract(abs(data.z))*6.283;
         float edgeNoise=sin(q.x*8.+seed)*sin(q.y*7.-seed);
         float soft=1.-smoothstep(.03,.99,edge);
+        if (abs(data.z)>1.) {
+          vec2 side=vec2(cos(seed),sin(seed))*.28;
+          float lobes=min(length(q-side),length(q+side)*1.14);
+          soft=1.-smoothstep(.32,.82,lobes+edgeNoise*.07);
+          soft*=1.-smoothstep(.73,1.,edge);
+        }
         float opacity=soft*smoothstep(.02,.65,soft+edgeNoise*.24)*data.x;
         gl_FragColor=vec4(rgb*(.85+.15*edgeNoise+.07*q.y),opacity);
         #include <tonemapping_fragment>
@@ -119,7 +126,8 @@ export class FlightParticles {
     item.spin = (this.random() - .5) * 1.34;
     item.growth = growth;
     item.gravity = gravity;
-    item.seed = (this.random() * .99 + .01) * (additive ? -1 : 1);
+    const rollingDust = type === 'soil' || type === 'runwayDust';
+    item.seed = (this.random() * .98 + .01 + (rollingDust ? 1 : 0)) * (additive ? -1 : 1);
     this.active.push(item);
     return item;
   }
@@ -165,6 +173,37 @@ export class FlightParticles {
       const outward = mote.velocity.dot(normal);
       if (ground && !spark) mote.velocity.addScaledVector(normal, Math.abs(outward) * .28 - outward);
       else if (outward < 0) mote.velocity.addScaledVector(normal, -outward);
+    }
+  }
+
+  skidTrail(position, normal, velocity, strength, paved) {
+    const drift = this.direction.copy(velocity).addScaledVector(normal, -velocity.dot(normal));
+    drift.clampLength(0, 38).multiplyScalar(.42).addScaledVector(normal, 2.2 * strength);
+    const source = this.breachOrigin.copy(position).addScaledVector(normal, .35);
+    const count = Math.min(9, 3 + Math.ceil(4 * strength));
+    for (let i = 0; i < count; i++) {
+      const spark = i < (paved ? 3 : 1);
+      const mote = this.emit(spark ? 'spark' : paved ? 'runwayDust' : 'soil', source, drift,
+        strength * (spark ? 13 : 8), spark ? .52 : 1.65 + strength * .9,
+        spark ? .22 : .9 + strength * 1.55, spark ? -.12 : 2.3 + strength * .7,
+        spark ? -13 : .23, spark ? .96 : .78, spark, true);
+      if (!mote) break;
+      const outward = mote.velocity.dot(normal);
+      if (outward < .4) mote.velocity.addScaledVector(normal, .4 - outward * 1.1);
+    }
+  }
+
+  groundFlare(position, normal, velocity, strength) {
+    this.audio.impact(strength, 'blast');
+    const drift = this.direction.copy(velocity).addScaledVector(normal, -velocity.dot(normal));
+    drift.multiplyScalar(.26).addScaledVector(normal, 7.5 + strength * 5);
+    for (let i = 0; i < this.flashReserve; i++) {
+      const smoke = i % 3 === 0;
+      const ember = !smoke && i % 5 === 0;
+      this.emit(smoke ? 'smoke' : ember ? 'embers' : 'flame', position, drift, 10 + strength * 10,
+        smoke ? 4.10 : ember ? 1.2 : .85, smoke ? 4.8 * strength : ember ? .38 : 3.9 * strength,
+        smoke ? 3.9 : ember ? -.1 : 5.4, smoke ? .95 : ember ? -7 : 2.7,
+        smoke ? .79 : 1, !smoke, true, true);
     }
   }
 

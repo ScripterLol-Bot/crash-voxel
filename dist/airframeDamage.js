@@ -206,7 +206,7 @@ export class AirframeDebris {
     this.seed = 56217;
     const material = new MeshStandardMaterial({ roughness: .55, metalness: .30, side: DoubleSide, vertexColors: true });
     prepareMaterial(material);
-    this.pool = new ShardPool(scene, physics, foldedPanel(), material, lowQuality ? 44 : 56);
+    this.pool = new ShardPool(scene, physics, foldedPanel(), material, lowQuality ? 68 : 104);
     this.axis = new Vector3();
     this.position = new Vector3();
     this.velocity = new Vector3();
@@ -250,7 +250,7 @@ export class AirframeDebris {
     }
   }
 
-  scatter(part, position, normal, incoming, time, crater, tearing, ground = false) {
+  scatter(part, position, normal, incoming, time, crater, tearing, ground = false, terrain) {
     const body = part.physics.body;
     const linear = vec(body.linvel());
     if (!ground) linear.clampLength(0, incoming.length());
@@ -258,7 +258,8 @@ export class AirframeDebris {
     const pose = orientation(body);
     const drift = incoming.clone().addScaledVector(normal, -incoming.dot(normal) * (crater ? 1 : .32));
     const fuselage = part.role === 'body';
-    const count = tearing ? (fuselage ? 2 : 1) : (fuselage ? 5 : part.role === 'gear' ? 1 : 2);
+    const count = ground ? (tearing ? (fuselage ? 5 : part.role === 'gear' ? 1 : 3) : (fuselage ? 8 : 4))
+      : tearing ? (fuselage ? 2 : 1) : (fuselage ? 5 : part.role === 'gear' ? 1 : 2);
     const surface = part.hullPoints;
     if (fuselage && !tearing) this.pool.makeRoom(2);
     for (let i = 0; i < count; i++) {
@@ -276,10 +277,17 @@ export class AirframeDebris {
         // A panel born below the visible bowl would tunnel through the one-sided mesh.
         crater.placeOnSurface(this.position, this.size.y * .46, true);
         this.velocity.y = Math.max(-18, this.velocity.y * .55) + (frame ? 2.0 : 7.5);
+      } else if (terrain) {
+        const floor = terrain.height(this.position.x, this.position.z) + this.size.y * .65;
+        if (this.position.y < floor) {
+          this.position.y = floor;
+          this.velocity.y = Math.max(this.velocity.y, frame ? 1.2 : 3.7);
+        }
       }
       this.rotation.setFromEuler(this.euler.set(this.random() * 3.14, this.random() * 6.28, this.random() * 3.14)).premultiply(pose);
       this.spin.copy(angular).multiplyScalar(.55).addScaledVector(axis, 2 + this.random() * 8);
-      const color = i % 3 === 0 ? '#dbd2c3' : PANEL_COLORS[i % PANEL_COLORS.length];
+      const color = ground && i % 3 !== 1 ? (i % 3 ? part.debrisAccent : part.debrisFinish)
+        : i % 3 === 0 ? '#dbd2c3' : PANEL_COLORS[i % PANEL_COLORS.length];
       if (!this.pool.spawn(this.position, this.rotation, this.velocity, this.spin, this.size,
         color, .7 + size ** 2 * 26, time, true, crater)) break;
       this.total++;

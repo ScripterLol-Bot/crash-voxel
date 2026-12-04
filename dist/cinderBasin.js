@@ -38,11 +38,11 @@ function road(env, points) {
     for (let j = 0; j < steps; j++) route.push(new Vector3(lerp(x, nextX, j / steps), 0, lerp(z, nextZ, j / steps)));
   }
   route.push(new Vector3(points.at(-1)[0], 0, points.at(-1)[1]));
-  ribbon(env, route, 12, env.material('#53463f'), { surfaceLift: .22 });
+  ribbon(env, route, 12, env.material('#53463f'), { surfaceLift: .10 });
 }
 
 function building(env, x, z, width, depth, height, name) {
-  const y = env.height(x, z);
+  const y = env.foundation(x, z, width, depth, '#a89173');
   const section = env.section([x, y + height / 2, z], [width, height, depth], '#c9ae86');
   section.physics.surface = name;
   env.box([x, y + height + .45, z], [width + 3, .9, depth + 3], '#6f746c', 'concrete');

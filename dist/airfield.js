@@ -1,46 +1,15 @@
 import {
   BufferAttribute, BufferGeometry, CanvasTexture, CatmullRomCurve3, CylinderGeometry,
-  DataTexture, LinearMipmapLinearFilter, Mesh, MeshBasicMaterial, MeshStandardMaterial,
-  PlaneGeometry, RepeatWrapping, RGBAFormat, SRGBColorSpace, Vector3,
+  Mesh, MeshBasicMaterial, MeshStandardMaterial, PlaneGeometry, SRGBColorSpace, Vector3,
 } from 'three';
-import { RAPIER } from './physics.js';
-
 export const FIELD_LEVEL = 7;
-const PAVE = FIELD_LEVEL + .17;
+const PAVE = FIELD_LEVEL + .07;
 const RUNWAY_X = -103;
 const TAXI_X = -274;
 const RUNWAY_END = 1540;
 const STRIPE = '#f2eee3';
 const YELLOW = '#e0af42';
 const toVectors = (points, height) => points.map(([x, z]) => new Vector3(x, height, z));
-
-export function isRunwayContact(point) {
-  return Math.abs(point.x - RUNWAY_X) <= 34 && Math.abs(point.z) <= RUNWAY_END
-    && Math.abs(point.y - PAVE) < 1.4;
-}
-
-function pavedMaterial(prepareMaterial, seed, color) {
-  const size = 128;
-  const data = new Uint8Array(size * size * 4);
-  for (let z = 0; z < size; z++) {
-    for (let x = 0; x < size; x++) {
-      let tone = 195 + Math.round(seed(x + 11, z - 2) * 45);
-      if (x < 2 || z < 2) tone -= 23;
-      const check = (x + z * size) * 4;
-      data.set([tone, tone, tone, 255], check);
-    }
-  }
-  const texture = new DataTexture(data, size, size, RGBAFormat);
-  texture.colorSpace = SRGBColorSpace;
-  texture.wrapS = texture.wrapT = RepeatWrapping;
-  texture.minFilter = LinearMipmapLinearFilter;
-  texture.generateMipmaps = true;
-  texture.anisotropy = 8;
-  texture.needsUpdate = true;
-  const material = new MeshStandardMaterial({ color, map: texture, bumpMap: texture, bumpScale: .065, roughness: .86 });
-  prepareMaterial(material);
-  return material;
-}
 
 function samplePath(points, y, turn = true) {
   const input = toVectors(points, y);
@@ -51,22 +20,38 @@ function samplePath(points, y, turn = true) {
   return turn ? new CatmullRomCurve3(input).getSpacedPoints(Math.max(22, points.length * 13)) : input;
 }
 
-export function ribbon(env, path, width, material, { collision = false, offset = 0, surfaceLift, surface } = {}) {
-  if (path.length < 2) return;
-  const vertices = [], uv = [], triangles = [];
-  for (let i = 0; i < path.length; i++) {
-    const point = path[i];
+function stripEdges(path, width) {
+  return path.map((point, i) => {
     const delta = path[Math.min(path.length - 1, i + 1)].clone().sub(path[Math.max(0, i - 1)]);
     const right = new Vector3(delta.z, 0, -delta.x).normalize();
-    for (const side of [-1, 1]) {
-      const corner = point.clone().addScaledVector(right, width * side / 2 + offset);
-      if (surfaceLift !== undefined) corner.y = env.height(corner.x, corner.z) + surfaceLift;
+    return [point.clone().addScaledVector(right, -width / 2), point.clone().addScaledVector(right, width / 2)];
+  });
+}
+
+export function ribbon(env, path, width, material, { surfaceLift } = {}) {
+  if (path.length < 2) return;
+  const vertices = [], uv = [], triangles = [];
+  const edge = stripEdges(path, width);
+  const rows = [];
+  for (let i = 1; i < edge.length; i++) {
+    const [a, b] = edge[i - 1], [c, d] = edge[i];
+    const steps = surfaceLift === undefined ? 1 : Math.max(1, Math.ceil(Math.max(a.distanceTo(c), b.distanceTo(d)) / 5));
+    for (let j = 0; j < steps; j++) rows.push([a.clone().lerp(c, j / steps), b.clone().lerp(d, j / steps)]);
+  }
+  rows.push(edge.at(-1));
+  const columns = surfaceLift === undefined ? 1 : Math.max(1, Math.ceil(width / 5));
+  const corner = new Vector3();
+  for (let i = 0; i < rows.length; i++) {
+    for (let column = 0; column <= columns; column++) {
+      corner.copy(rows[i][0]).lerp(rows[i][1], column / columns);
+      if (surfaceLift !== undefined) corner.y = env.surfaceHeight(corner.x, corner.z) + surfaceLift;
       vertices.push(corner.x, corner.y, corner.z);
       uv.push(corner.x / 14, corner.z / 14);
-    }
-    if (i) {
-      const k = (i - 1) * 2;
-      triangles.push(k, k + 2, k + 1, k + 1, k + 2, k + 3);
+      if (i && column) {
+        const k = (i - 1) * (columns + 1) + column - 1;
+        const next = k + columns + 1;
+        triangles.push(k, next, k + 1, k + 1, next, next + 1);
+      }
     }
   }
   const geometry = new BufferGeometry();
@@ -80,8 +65,74 @@ export function ribbon(env, path, width, material, { collision = false, offset =
   const mesh = new Mesh(geometry, material);
   mesh.receiveShadow = true;
   env.scene.add(mesh);
-  if (collision) env.physics.addFixed(RAPIER.ColliderDesc.trimesh(positions, indices), [0, 0, 0], { type: 'terrain', surface });
   return mesh;
+}
+
+function airportPavement(env, seed, links, markings) {
+  const left = -738, near = -1570, width = 695, length = 3140;
+  const atlas = document.createElement('canvas');
+  atlas.width = env.lowQuality ? 1024 : 2048;
+  atlas.height = env.lowQuality ? 2048 : 4096;
+  const ink = atlas.getContext('2d');
+  const toX = (x) => (x - left) * atlas.width / width;
+  const toY = (z) => (z - near) * atlas.height / length;
+  const paved = [];
+  function lane(path, breadth, color, surface, rounded = false) {
+    if (path.length < 2) return;
+    const edges = stripEdges(path, breadth);
+    const outline = [...edges.map(([a]) => a), ...edges.slice().reverse().map(([, b]) => b)];
+    const shape = new Path2D();
+    shape.moveTo(toX(outline[0].x), toY(outline[0].z));
+    for (const point of outline.slice(1)) shape.lineTo(toX(point.x), toY(point.z));
+    shape.closePath();
+    if (rounded) {
+      const rx = breadth * atlas.width / (width * 2), ry = breadth * atlas.height / (length * 2);
+      for (const point of [path[0], path.at(-1)]) {
+        shape.moveTo(toX(point.x) + rx, toY(point.z));
+        shape.ellipse(toX(point.x), toY(point.z), rx, ry, 0, 0, 2 * Math.PI, true);
+        shape.closePath();
+      }
+    }
+    ink.fillStyle = color;
+    ink.fill(shape);
+    if (surface) paved.push({ shape, surface });
+  }
+  const runway = samplePath([[RUNWAY_X, -RUNWAY_END], [RUNWAY_X, RUNWAY_END]], FIELD_LEVEL);
+  const ramp = samplePath([[-570, -795], [-570, 840]], FIELD_LEVEL);
+  for (const link of links) lane(link.path, link.width + 6, '#282d2e', undefined, true);
+  lane(runway, 85, '#262d32');
+  for (const link of links) lane(link.path, link.width, '#505252', 'Taxiway', true);
+  lane(ramp, 300, '#8d8c83', 'Apron');
+  lane(runway, 68, '#383b3e', 'Runway');
+  const grain = document.createElement('canvas');
+  grain.width = grain.height = 128;
+  const flecks = grain.getContext('2d');
+  for (let i = 0; i < 3500; i++) {
+    flecks.fillStyle = i % 2 ? '#d9ceba13' : '#14191c17';
+    flecks.fillRect(seed(i, 37) * 128, seed(i, 97) * 128, 1.8, 1.8);
+  }
+  ink.globalCompositeOperation = 'source-atop';
+  ink.fillStyle = ink.createPattern(grain, 'repeat');
+  ink.fillRect(0, 0, atlas.width, atlas.height);
+  for (const { path, width, color } of markings) lane(path, width, color);
+  const texture = new CanvasTexture(atlas);
+  texture.colorSpace = SRGBColorSpace;
+  texture.anisotropy = env.lowQuality ? 2 : 8;
+  const material = new MeshStandardMaterial({ map: texture, alphaTest: .38, roughness: .87,
+    polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2 });
+  env.prepareMaterial(material);
+  env.crater.mask(material);
+  const mesh = new Mesh(new PlaneGeometry(width, length), material);
+  mesh.name = 'Airport pavement';
+  mesh.rotation.x = -Math.PI / 2;
+  mesh.position.set(left + width * .5, FIELD_LEVEL + .026, near + length * .5);
+  mesh.receiveShadow = true;
+  env.scene.add(mesh);
+  const priority = paved.reverse();
+  env.airportSurface = ({ x, y, z }) => {
+    if (x < left || x > left + width || z < near || z > near + length || Math.abs(y - FIELD_LEVEL) > 1.4) return;
+    return priority.find(({ shape }) => ink.isPointInPath(shape, toX(x), toY(z)))?.surface;
+  };
 }
 
 function label(env, text, x, z, width, height, turn, color) {
@@ -110,31 +161,20 @@ function fixture(env, x, z, color, size = .42, y = PAVE + .055) {
 }
 
 export function buildHarborAirport(env, seed) {
-  const pavement = (color) => env.lowQuality ? env.material(color) : pavedMaterial(env.prepareMaterial, seed, color);
-  const asphalt = pavement('#383b3e');
-  const taxiway = pavement('#505252');
-  const apron = pavement('#929088');
-  const shoulder = env.material('#262d32');
-  const white = env.material(STRIPE);
-  const yellow = env.material(YELLOW);
-  const paint = (points, width, mat = yellow, turn = false) =>
-    ribbon(env, samplePath(points, PAVE + .082, turn), width, mat);
+  const markings = [];
+  const mark = (path, width, color = YELLOW) => markings.push({ path, width, color });
+  const paint = (points, width, color) => mark(toVectors(points, FIELD_LEVEL), width, color);
 
-  const runway = samplePath([[RUNWAY_X, -RUNWAY_END], [RUNWAY_X, RUNWAY_END]], PAVE + .036);
-  ribbon(env, runway.map((point) => point.clone().setY(PAVE - .035)), 85, shoulder);
-  ribbon(env, runway, 68, asphalt);
-  const runwayDepth = .48;
-  env.physics.addFixed(RAPIER.ColliderDesc.cuboid(34, runwayDepth, RUNWAY_END),
-    [RUNWAY_X, PAVE + .036 - runwayDepth, 0], { type: 'terrain', surface: 'Runway' });
   for (const side of [-1, 1]) {
     const edge = RUNWAY_X + side * 31;
-    paint([[edge, -1510], [edge, 1510]], .66, white);
+    paint([[edge, -1510], [edge, 1510]], .76, STRIPE);
     for (let i = 0; i < 62; i++) {
       fixture(env, RUNWAY_X + side * 35, i * 50 - 1525, i < 9 || i > 52 ? '#ffc181' : '#e5efff', .58);
     }
     for (let i = -4; i <= 4; i++) {
       if (!i) continue;
-      env.box([RUNWAY_X + i * 6.6, PAVE + .082, side * 1480], [2.15, .022, 30], STRIPE, 'concrete');
+      const x = RUNWAY_X + i * 6.6;
+      paint([[x, side * 1480 - 15], [x, side * 1480 + 15]], 2.15, STRIPE);
     }
     for (let i = 0; i < 14; i++) {
       const z = side * (1549 + i * 30);
@@ -144,17 +184,16 @@ export function buildHarborAirport(env, seed) {
       }
     }
     for (const x of [-17, 17]) {
-      env.box([RUNWAY_X + x, PAVE + .074, side * 1095], [4.8, .018, 31], STRIPE, 'concrete');
+      paint([[RUNWAY_X + x, side * 1095 - 15.5], [RUNWAY_X + x, side * 1095 + 15.5]], 4.8, STRIPE);
     }
     label(env, side < 0 ? '18' : '36', RUNWAY_X, side * 1414, 25, 26, side < 0 ? Math.PI : 0, STRIPE);
   }
   for (let z = -1335; z <= 1335; z += 49.5) {
-    env.box([RUNWAY_X, PAVE + .076, z], [.92, .018, 23], STRIPE, 'concrete');
+    paint([[RUNWAY_X, z - 11.5], [RUNWAY_X, z + 11.5]], 1.05, STRIPE);
   }
 
-  ribbon(env, samplePath([[-570, -795], [-570, 840]], PAVE - .015), 300, apron, { collision: true, surface: 'Apron' });
   for (let z = -759; z < 838; z += 47) {
-    env.box([-570, PAVE + .009, z], [297, .016, .13], '#6f706b', 'concrete');
+    paint([[-718.5, z], [-421.5, z]], .28, '#6f706b');
   }
   const links = [
     { name: 'A', width: 27, points: [[TAXI_X, -1492], [TAXI_X, 1492]] },
@@ -167,14 +206,11 @@ export function buildHarborAirport(env, seed) {
     { name: 'B2', width: 27, points: [[TAXI_X, -33], [-320, -33], [-419, -32], [-472, -3]] },
     { name: 'B3', width: 27, points: [[TAXI_X, 490], [-320, 490], [-420, 485], [-470, 517]] },
     { name: 'B', width: 24, points: [[-470, -650], [-470, 675]] },
-  ];
+  ].map((link) => ({ ...link, path: samplePath(link.points, PAVE) }));
   for (const route of links) {
-    const path = samplePath(route.points, PAVE, true);
-    ribbon(env, path.map((point) => point.clone().setY(PAVE - .04)), route.width + 6, shoulder);
-    ribbon(env, path, route.width, taxiway, { collision: true, surface: 'Taxiway' });
-    const centerline = path.filter((point) => point.x < RUNWAY_X - 40)
-      .map((point) => point.clone().setY(PAVE + .047));
-    ribbon(env, centerline, .41, yellow);
+    const { path } = route;
+    const centerline = path.filter((point) => point.x < RUNWAY_X - 40);
+    mark(centerline, .61);
     for (let i = 4; i < path.length - 3; i += route.name.length === 1 ? 5 : 8) {
       const p = path[i];
       if (p.x > RUNWAY_X - 56) continue;
@@ -194,10 +230,10 @@ export function buildHarborAirport(env, seed) {
       for (const d of [-1.45, -.65, .30, 1.07]) {
         const row = p.clone().addScaledVector(tangent, d).setY(PAVE + .062);
         if (d < 0) {
-          ribbon(env, [row.clone().addScaledVector(normal, -10), row.clone().addScaledVector(normal, 10)], .37, yellow);
+          mark([row.clone().addScaledVector(normal, -10), row.clone().addScaledVector(normal, 10)], .41);
         } else {
           for (let tick = -9; tick <= 9; tick += 3) {
-            ribbon(env, [row.clone().addScaledVector(normal, tick - .64), row.clone().addScaledVector(normal, tick + .64)], .34, yellow);
+            mark([row.clone().addScaledVector(normal, tick - .64), row.clone().addScaledVector(normal, tick + .64)], .41);
           }
         }
       }
@@ -222,6 +258,7 @@ export function buildHarborAirport(env, seed) {
     env.box([-609, 8.2, z + 23], [5.8, 2.1, 3], '#d8d7ce', 'concrete');
     env.box([-606.4, 8.45, z + 23], [.48, 1.1, 2.62], '#3a566a', 'glass');
   }
+  airportPavement(env, seed, links, markings);
   for (const z of [925, 1040, 1148]) {
     const hangar = env.section([-677, 19, z], [107, 24, 81], '#909b9a', 'concrete', 1.08);
     const roof = env.section([-677, 32.6, z], [109, 3.2, 83], '#53676c', 'concrete', .8);

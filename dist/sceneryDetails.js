@@ -111,12 +111,25 @@ function openBlock(env, seed, x, z, color, radius, count) {
   for (let i = 0; i < count; i++) {
     const px = x + (seed(i + x, z) - .5) * radius;
     const pz = z + (seed(i + z, x) - .5) * radius * .79;
-    const y = env.surfaceHeight(px, pz);
-    if (y < 2) continue;
     const width = 9 + seed(i * 3, z) * 14;
     const depth = 8 + seed(i - x, x + z) * 15;
+    if (env.surfaceHeight(px, pz) < 2) continue;
+    env.occupiedLots ??= new Map();
+    const col = Math.floor(px / 40), row = Math.floor(pz / 40);
+    let occupied = false;
+    for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) {
+      const neighbors = env.occupiedLots.get(`${col + dx}:${row + dz}`);
+      if (neighbors?.some((lot) => Math.abs(lot.x - px) < (lot.width + width) / 2 + 2
+        && Math.abs(lot.z - pz) < (lot.depth + depth) / 2 + 2)) occupied = true;
+    }
+    if (occupied) continue;
+    const cell = `${col}:${row}`;
+    if (!env.occupiedLots.has(cell)) env.occupiedLots.set(cell, []);
+    env.occupiedLots.get(cell).push({ x: px, z: pz, width, depth });
+    const y = env.foundation(px, pz, width, depth, color);
     const height = 3.6 + seed(i + 25, x) * 8;
     env.tiles.add('neighborhood', cube, plaster, [px, y + height * .5, pz], [width, height, depth], UNIT, 3320);
+    solidScenery(env, [px, y + height * .5, pz], [width, height, depth]);
     env.tiles.add('roof caps', cube, roof, [px, y + height + .18, pz], [width + .52, .45, depth + .51], UNIT, 2530);
     if (i % 3 === 0) front(env, [px, y, pz + depth * .5], width, height);
   }
@@ -259,7 +272,7 @@ export function buildJayaHeights(env, seed) {
       env.tiles.add('street blocks', floor, plaza ? park : variation < .25 ? lawn : sidewalk, [x, y + .24, z],
         [128,.44,123], UNIT, 5500);
       env.tiles.add('street axis', floor, road, [x + 76.5, y + .16, z], [20,.28,148], UNIT, 5500);
-      env.tiles.add('street axis', floor, road, [x, y + .16, z + 74], [153,.28,20], UNIT, 5500);
+      env.tiles.add('street axis', floor, road, [x, y + .16, z + 74], [133,.28,20], UNIT, 5500);
       if (plaza) {
         prop(env, 'Pavilion', x, z, { size: 1.75, yaw: Math.PI / 2 });
         for (let a = 0; a < 7; a++) {
@@ -276,7 +289,8 @@ export function buildJayaHeights(env, seed) {
         const floors = Math.ceil(ht / 30);
         for (let f = 0; f < floors; f++) {
           const trim = f === floors - 1 ? .88 : 1;
-          const section = env.section([x, y + (f + .5) * ht / floors, z], [w * trim, ht / floors, d * trim], color, 'glass');
+          const section = env.section([x, y + (f + .5) * ht / floors, z], [w * trim, ht / floors - .06, d * trim], color, 'glass');
+          section.breachable = true;
           env.damage.facade(section, Math.abs(i * 11 + j * 4 + f));
           if (last) last.above = section;
           last = section;

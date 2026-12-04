@@ -28,7 +28,7 @@ export class SceneryDamage {
     this.fractures = new Map();
     this.overhangs = [];
     this.materials = new Map();
-    if (world.map === 'city') {
+    if (world.map === 'city' || world.map === 'jaya') {
       this.towers = new TowerBatches(world.scene);
       this.breach = new TowerBreach(world, this);
     }
@@ -180,7 +180,7 @@ export class SceneryDamage {
   hit(section, cell, source, impulse, incoming, hit) {
     const world = this.world;
     if (cell?.released || !source.mass || !Number.isFinite(impulse)) return;
-    const small = source.type === 'fragment' && source.mass < 180;
+    const small = (source.type === 'fragment' || source.part && !source.part.attached) && source.mass < 180;
     const scale = Math.max(3100, section.size[0] * section.size[1] * 17) * section.load;
     const severity = impulse / scale;
     const position = hit ?? (cell?.mesh ?? section.mesh).position;

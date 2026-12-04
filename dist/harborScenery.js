@@ -78,7 +78,7 @@ function buildCargoPort(env, coastLine) {
   }
   for (const offset of [-242, -77, 88, 253]) {
     const xLand = coastLine(z + offset) - 225;
-    const base = env.height(xLand, z + offset);
+    const base = env.foundation(xLand, z + offset, 68, 96, concrete);
     const warehouse = structure(env, [xLand, base + 9, z + offset], [68, 18, 96], concrete, 'Port warehouse');
     warehouse.above = structure(env, [xLand, base + 19, z + offset], [72, 2, 100], '#52697a', 'Warehouse roof');
     for (const door of [-27, 0, 27]) env.box([xLand + 34.5, base + 5.5, z + offset + door], [1.1, 9, 15], steel, 'concrete');
@@ -99,7 +99,7 @@ function buildCoastalTown(env) {
       const width = 23 + (i % 3) * 4;
       const depth = 23 + (i % 2) * 5;
       const height = 8 + ((i + row * 3) % 5) * 3;
-      const base = env.height(x, blockZ);
+      const base = env.foundation(x, blockZ, width, depth, walls[(i + row) % walls.length]);
       structure(env, [x, base + height / 2, blockZ], [width, height, depth], walls[(i + row) % walls.length], 'Harbor town');
       env.box([x, base + height, blockZ], [width + 2, 2, depth + 2], roofs[(i + row) % roofs.length], 'concrete');
       for (const side of [-1, 1]) {
