@@ -1,6 +1,6 @@
 # Faultline Flight
 
-Faultline Flight is a browser flight and destruction sandbox set in four fictional environments. It uses Three.js for rendering, Rapier 3D WASM for rigid-body physics, Web Audio for sound, and Blender for the six airframes
+Faultline Flight is a browser flight and destruction sandbox set in four fictional environments. It uses Three.js for rendering, Rapier 3D WASM for rigid-body physics, Web Audio for sound, and Blender for the six airframe
 
 ```text
 crash-voxel/
