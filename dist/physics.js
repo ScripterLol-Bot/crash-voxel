@@ -5,8 +5,9 @@ export const STEP = 1 / 120;
 export const GRAVITY = 9.80665;
 const ATTACHED = 0x00010006;
 const FREE = 0x00040007;
-const SHARD = 0x0008000A;
+const SHARD = 0x00080002;
 const WORLD = 0x0002000D;
+const SCENERY_DEBRIS = 0x00040003;
 const ROTATION = { x: 0, y: 0, z: 0, w: 1 };
 let initialized;
 
@@ -27,14 +28,16 @@ class Physics {
     this.world = new RAPIER.World({ x: 0, y: -GRAVITY, z: 0 });
     this.world.timestep = STEP;
     this.world.integrationParameters.numSolverIterations = 12;
-    this.world.integrationParameters.maxCcdSubsteps = 4;
+    this.world.integrationParameters.maxCcdSubsteps = 2;
     this.queue = new RAPIER.EventQueue(true);
     this.objects = new Map();
   }
 
   addFixed(shape, position, metadata = {}) {
     const body = this.world.createRigidBody(RAPIER.RigidBodyDesc.fixed().setTranslation(...position));
-    const collider = this.world.createCollider(shape.setCollisionGroups(WORLD).setFriction(.83), body);
+    const collider = this.world.createCollider(shape.setCollisionGroups(WORLD)
+      .setFriction(metadata.type === 'terrain' ? .88 : .62)
+      .setRestitution(metadata.type === 'terrain' ? .06 : .15), body);
     const object = { ...metadata, body, collider };
     this.objects.set(collider.handle, object);
     return object;
@@ -43,19 +46,38 @@ class Physics {
   addDynamic({ position, rotation = ROTATION, velocity = new Vector3(), mass, shape, metadata, attached = false, shard = false }) {
     const body = this.world.createRigidBody(RAPIER.RigidBodyDesc.dynamic()
       .setTranslation(position.x, position.y, position.z).setRotation(rotation)
-      .setLinvel(velocity.x, velocity.y, velocity.z).setLinearDamping(.009)
-      .setAngularDamping(.11).setCcdEnabled(true).setCanSleep(!attached));
-    const collider = this.world.createCollider(shape.setMass(mass).setFriction(.64).setRestitution(.19)
-      .setCollisionGroups(shard ? SHARD : attached ? ATTACHED : FREE)
-      .setActiveEvents(RAPIER.ActiveEvents.CONTACT_FORCE_EVENTS)
-      .setContactForceEventThreshold(80), body);
+      .setLinvel(velocity.x, velocity.y, velocity.z).setLinearDamping(shard ? .21 : .009)
+      .setAngularDamping(shard ? .54 : .11).setCcdEnabled(!shard).setEnabled(!shard));
+    shape.setMass(mass).setFriction(.64).setRestitution(.19)
+      .setCollisionGroups(shard ? SHARD : attached ? ATTACHED : FREE);
+    if (!shard) shape.setActiveEvents(RAPIER.ActiveEvents.CONTACT_FORCE_EVENTS).setContactForceEventThreshold(9600);
+    const collider = this.world.createCollider(shape, body);
     const object = { ...metadata, body, collider, mass };
     this.objects.set(collider.handle, object);
     return object;
   }
 
-  weld(parent, child, parentAnchor) {
-    const info = RAPIER.JointData.fixed(parentAnchor, ROTATION, { x: 0, y: 0, z: 0 }, ROTATION);
+  mobilizeScenery(object, mass, velocity, spin) {
+    const { body, collider } = object;
+    body.setBodyType(RAPIER.RigidBodyType.Dynamic, true);
+    body.setLinvel(velocity, true);
+    body.setAngvel(spin, true);
+    body.setLinearDamping(.055);
+    body.setAngularDamping(.29);
+    collider.setMass(mass);
+    collider.setFriction(.78);
+    collider.setRestitution(.10);
+    collider.setCollisionGroups(SCENERY_DEBRIS);
+    collider.setActiveEvents(RAPIER.ActiveEvents.CONTACT_FORCE_EVENTS);
+    collider.setContactForceEventThreshold(9600);
+    body.recomputeMassPropertiesFromColliders();
+    object.type = 'fragment';
+    object.mass = mass;
+    object.section = object.cell = undefined;
+  }
+
+  weld(parent, child, parentAnchor, childAnchor) {
+    const info = RAPIER.JointData.fixed(parentAnchor, ROTATION, childAnchor, ROTATION);
     const joint = this.world.createImpulseJoint(info, parent.body, child.body, true);
     joint.setContactsEnabled(false);
     return joint;
@@ -66,8 +88,22 @@ class Physics {
   }
 
   setFreeCollision(part) {
-    part.collider.setCollisionGroups(FREE);
+    const role = part.part.role;
+    const small = role === 'gear' || role === 'seat' || role === 'canopy';
+    part.collider.setCollisionGroups(small ? SHARD : FREE);
+    if (small) part.body.enableCcd(false);
+    part.collider.setFriction(role === 'engine' ? .84 : role === 'wing' ? .75 : role === 'gear' ? .91 : .53);
+    part.collider.setRestitution(Math.min(part.collider.restitution(), role === 'engine' ? .08 : role === 'wing' ? .11 : .22));
+    part.body.setAngularDamping(role === 'engine' ? .22 : .15);
     part.body.wakeUp();
+  }
+
+  setCrushCollision(part) {
+    part.collider.setCollisionGroups(SHARD);
+    part.collider.setRestitution(0);
+    part.collider.setRestitutionCombineRule(RAPIER.CoefficientCombineRule.Min);
+    part.collider.setFriction(.89);
+    part.body.setAngularDamping(1.65);
   }
 
   remove(object) {
@@ -82,20 +118,23 @@ class Physics {
       const a = this.objects.get(event.collider1());
       const b = this.objects.get(event.collider2());
       if (!a || !b) return;
-      const direction = vec(event.maxForceDirection());
+      if ((!a.part && !b.part && !a.section && !b.section)
+          || a.type === 'shard' || b.type === 'shard'
+          || (a.part?.attached && b.part?.attached)) return;
       const impulse = event.totalForceMagnitude() * STEP;
-      let point, depth = Infinity;
-      if (impulse >= 85 && (a.part || b.part || a.section || b.section)) {
-        this.world.contactPair(a.collider, b.collider, (manifold) => {
-          for (let i = 0; i < manifold.numSolverContacts(); i++) {
-            const distance = manifold.solverContactDist(i);
-            if (distance >= depth) continue;
-            depth = distance;
-            point = vec(manifold.solverContactPoint(i));
-          }
-        });
-      }
-      contacts.push({ a, b, impulse, direction, point });
+      if (impulse < 80) return;
+      let point, normal, depth = Infinity;
+      this.world.contactPair(a.collider, b.collider, (manifold, flipped) => {
+        for (let i = 0; i < manifold.numSolverContacts(); i++) {
+          const distance = manifold.solverContactDist(i);
+          if (distance >= depth) continue;
+          depth = distance;
+          point = vec(manifold.solverContactPoint(i));
+          // Rapier's unflipped normal points from collider a toward collider b.
+          normal = vec(manifold.normal()).multiplyScalar(flipped ? -1 : 1);
+        }
+      });
+      contacts.push({ a, b, impulse, normal, point });
     });
     for (const contact of contacts) onContact(contact);
   }

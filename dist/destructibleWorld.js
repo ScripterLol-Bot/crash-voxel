@@ -7,11 +7,14 @@ import {
 import { GRAVITY, RAPIER, orientation, vec } from './physics.js';
 import { FIELD_LEVEL, buildHarborAirport, ribbon } from './airfield.js';
 import { SceneryDamage } from './sceneryDamage.js';
+import { buildHarborScenery } from './harborScenery.js';
 
 const { clamp, lerp } = MathUtils;
 const HALF = 9200;
 const CUTS = 470;
 const SEA = 0;
+const flotation = { body: 1.55, wing: 1.15, engine: .55, gear: .43 };
+const waterResistance = { body: 1, wing: 1.25, engine: .76, gear: .69 };
 const UNIT_ROTATION = new Quaternion();
 const smooth = (a, b, value) => {
   const u = clamp((value - a) / (b - a), 0, 1);
@@ -139,6 +142,12 @@ const waterShader = {
     }
     void main(){
       vec3 p=surfacePoint;
+      #ifdef LOW_QUALITY
+      vec3 eye=normalize(cameraPosition-p);
+      float fresnel=1.-max(0.,eye.y);
+      float ripple=cos(p.x*.16+p.z*.12+time*1.8)*sin(p.z*.28-time*1.4);
+      vec3 water=mix(tint*.8,vec3(.17,.32,.44),fresnel*fresnel*.66)+ripple*.018;
+      #else
       float bands=noise(p.xz*.018+vec2(time*.06,0.));
       float a=p.x*.073+p.z*.047+time*1.6+bands*4.2;
       float b=p.z*.156-p.x*.069-time*2.1+bands*3.;
@@ -150,6 +159,7 @@ const waterShader = {
       float highlight=pow(max(0.,dot(reflect(-sun,n),eye)),84.);
       float wrinkles=.014*(bands-.5)+.012*sin(b)*sin(a*.88)+.011*(noise(p.xz*.16)-.5);
       vec3 water=mix(tint*.80,vec3(.17,.32,.44),fresnel*.66)+wrinkles+highlight*vec3(1.34,.88,.53);
+      #endif
       float distance=length(cameraPosition-p)*.000155;
       water=mix(water,haze,1.-exp(-distance*distance));
       gl_FragColor=vec4(water,1.);
@@ -165,8 +175,8 @@ export const spawnFor = (map) => ({
 })[map].clone();
 
 export class Environment {
-  constructor({ map, scene, physics, prepareMaterial, effects, sun }) {
-    Object.assign(this, { map, scene, physics, prepareMaterial, effects, sun });
+  constructor({ map, scene, physics, prepareMaterial, effects, sun, lowQuality = false }) {
+    Object.assign(this, { map, scene, physics, prepareMaterial, effects, sun, lowQuality });
     this.time = 0;
     this.sections = [];
     this.fragments = [];
@@ -203,6 +213,8 @@ export class Environment {
 
   makeTerrain() {
     const count = CUTS + 1;
+    const detail = this.lowQuality ? 2 : 1;
+    const renderTriangles = detail === 2 ? new Uint32Array((CUTS / 2) ** 2 * 6) : null;
     const vertices = new Float32Array(count * count * 3);
     const colors = new Float32Array(vertices.length);
     const uv = new Float32Array(count * count * 2);
@@ -213,13 +225,19 @@ export class Environment {
         const x = i * step - HALF;
         const z = j * step - HALF;
         const y = terrainHeight(this.map, x, z);
-        const slope = Math.hypot(terrainHeight(this.map, x + 18, z) - y, terrainHeight(this.map, x, z + 18) - y) / 18;
-        const color = terrainTint(this.map, x, y, z, slope);
-        vertices.set([x, y, z], (i + j * count) * 3);
-        colors.set([color.r, color.g, color.b], (i + j * count) * 3);
-        uv.set([x / 178, z / 178], (i + j * count) * 2);
-        if (i === CUTS || j === CUTS) continue;
         const a = i + j * count;
+        vertices.set([x, y, z], a * 3);
+        if (i % detail === 0 && j % detail === 0) {
+          const slope = Math.hypot(terrainHeight(this.map, x + 18, z) - y, terrainHeight(this.map, x, z + 18) - y) / 18;
+          const color = terrainTint(this.map, x, y, z, slope);
+          color.toArray(colors, a * 3);
+          uv.set([x / 178, z / 178], a * 2);
+          if (renderTriangles && i < CUTS && j < CUTS) {
+            const nextRow = a + count * 2;
+            renderTriangles.set([a, nextRow, a + 2, a + 2, nextRow, nextRow + 2], (i / 2 + j * CUTS / 4) * 6);
+          }
+        }
+        if (i === CUTS || j === CUTS) continue;
         triangles.set([a, a + count, a + 1, a + 1, a + count, a + count + 1], (i + j * CUTS) * 6);
       }
     }
@@ -227,12 +245,13 @@ export class Environment {
     terrain.setAttribute('position', new BufferAttribute(vertices, 3));
     terrain.setAttribute('color', new BufferAttribute(colors, 3));
     terrain.setAttribute('uv', new BufferAttribute(uv, 2));
-    terrain.setIndex(new BufferAttribute(triangles, 1));
+    terrain.setIndex(new BufferAttribute(renderTriangles ?? triangles, 1));
     terrain.computeVertexNormals();
-    const material = new MeshStandardMaterial({ vertexColors: true, roughness: .96, bumpScale: .72, ...terrainMaps() });
+    const material = new MeshStandardMaterial({ vertexColors: true, roughness: .96,
+      ...(this.lowQuality ? {} : terrainMaps()) });
     this.prepareMaterial(material);
     const csm = material.onBeforeCompile;
-    material.onBeforeCompile = function (shader, renderer) {
+    if (!this.lowQuality) material.onBeforeCompile = function (shader, renderer) {
       csm.call(this, shader, renderer);
       shader.vertexShader = 'varying vec3 terrainPos;\n' + shader.vertexShader.replace('#include <begin_vertex>',
         '#include <begin_vertex>\n terrainPos = position;');
@@ -246,7 +265,7 @@ export class Environment {
         #endif
       `);
     };
-    material.customProgramCacheKey = () => 'terrain-triplanar';
+    if (!this.lowQuality) material.customProgramCacheKey = () => 'terrain-triplanar';
     material.bumpScale = this.map === 'alpine' ? .12 : .32;
     const ground = new Mesh(terrain, material);
     ground.receiveShadow = ground.castShadow = true;
@@ -257,9 +276,11 @@ export class Environment {
   }
 
   makeWater() {
-    const geometry = new PlaneGeometry(2 * HALF, 2 * HALF, 185, 185);
+    const segments = this.lowQuality ? 36 : 185;
+    const geometry = new PlaneGeometry(2 * HALF, 2 * HALF, segments, segments);
     geometry.rotateX(-Math.PI * .5);
     const material = new ShaderMaterial(waterShader);
+    if (this.lowQuality) material.defines = { LOW_QUALITY: 1 };
     material.uniforms = { time: { value: 0 }, sun: { value: this.sun.clone() },
       tint: { value: new Color(this.map === 'city' ? '#2f5466' : '#2f7186') },
       haze: { value: this.scene.fog?.color.clone() ?? new Color('#b7c8cf') } };
@@ -287,71 +308,71 @@ export class Environment {
 
   isSubmerged(point) { return !!this.water && this.height(point.x, point.z) < -.32 && point.y < this.waterLevel(point.x, point.z); }
 
-  buoyancy(objects, dt) {
+  buoyancy(object) {
     if (!this.water) return;
-    for (const object of objects) {
-      const body = object.body;
-      const center = vec(body.worldCom());
-      if (center.y > 17 || this.height(center.x, center.z) > -.55) {
-        this.waterContact.delete(body.handle);
-        continue;
-      }
-      const velocity = vec(body.linvel());
-      const q = orientation(body);
-      const part = object.part;
-      const reach = part ? clamp(part.size.y * .42, .22, 3.5) : clamp(Math.cbrt(object.mass) * .08, .20, 3.8);
-      const axial = part ? Math.min(part.size.z * .37, 7.6) : 0;
-      const waterline = this.waterLevel(center.x, center.z);
-      const rotation = vec(body.angvel());
-      const stations = part ? [-axial, 0, axial] : [0];
-      let wet = 0, leading = null, fastest = 0;
-      for (const station of stations) {
-        const arm = new Vector3(0, 0, station).applyQuaternion(q);
-        const point = center.clone().add(arm);
-        const level = this.waterLevel(point.x, point.z);
-        const immersion = clamp((level - point.y + reach) / (reach * 2), 0, 1);
-        wet = Math.max(wet, immersion);
-        if (!immersion) continue;
-        const localVelocity = velocity.clone().add(new Vector3().crossVectors(rotation, arm));
-        const entrySpeed = Math.max(0, -localVelocity.y);
-        const mass = object.mass / stations.length;
-        const normal = mass * immersion * (GRAVITY * (part?.role === 'body' ? 1.55 : .91)
-          - localVelocity.y * (.36 + Math.min(5.3, entrySpeed * .16 + immersion * 1.5)));
-        const planing = part?.role === 'body'
-          ? Math.min(GRAVITY * .56, Math.hypot(localVelocity.x, localVelocity.z) ** 2 * .0024) * (1 - immersion) : 0;
-        const drag = (.23 + Math.min(2.6, Math.hypot(localVelocity.x, localVelocity.z) * .043)) * immersion;
-        body.addForceAtPoint(new Vector3(-localVelocity.x * mass * drag, normal + mass * planing * immersion,
-          -localVelocity.z * mass * drag), point, true);
-        if (entrySpeed >= fastest) {
-          fastest = entrySpeed;
-          leading = point;
-        }
-      }
-      const previous = this.waterContact.get(body.handle) ?? { wet: 0, splashAt: -10 };
-      if (!wet) {
-        this.waterContact.delete(body.handle);
-        continue;
-      }
-      if (leading && wet > .08 && previous.wet <= .08 && this.time - previous.splashAt > .23) {
-        const surface = leading.clone();
-        surface.y = waterline;
-        const spray = object.type === 'airframe-shard' ? .13
-          : clamp(.12 + fastest * .031 + velocity.length() * .005, .15, 2.1);
-        this.effects.waterEntry(surface, velocity, spray);
-        previous.splashAt = this.time;
-        if (part && fastest > 6.4) {
-          const entry = (fastest - 5.6) * object.mass * .61;
-          part.waterImpact = { impulse: entry, splash: surface, velocity: velocity.clone() };
-        }
-      } else if (part?.role === 'body' && wet < .86 && velocity.length() > 6 && this.time - previous.splashAt > .16) {
-        const wake = center.clone();
-        wake.y = waterline;
-        this.effects.waterWake(wake, velocity, Math.min(1, velocity.length() / 31));
-        previous.splashAt = this.time;
-      }
-      previous.wet = wet;
-      this.waterContact.set(body.handle, previous);
+    const body = object.body;
+    const center = vec(body.worldCom());
+    if (center.y > 17 || this.height(center.x, center.z) > -.55) {
+      this.waterContact.delete(body.handle);
+      return;
     }
+    const velocity = vec(body.linvel());
+    const q = orientation(body);
+    const part = object.part;
+    const reach = part ? clamp(part.size.y * .42, .22, 3.5) : clamp(Math.cbrt(object.mass) * .08, .20, 3.8);
+    const axial = part ? Math.min(part.size.z * .37, 7.6) : 0;
+    const waterline = this.waterLevel(center.x, center.z);
+    const rotation = vec(body.angvel());
+    const stations = part ? [-axial, 0, axial] : [0];
+    const float = flotation[part?.role] ?? .91;
+    const resistance = waterResistance[part?.role] ?? 1;
+    let wet = 0, leading = null, entryVelocity, fastest = 0;
+    for (const station of stations) {
+      const arm = new Vector3(0, 0, station).applyQuaternion(q);
+      const point = center.clone().add(arm);
+      const level = this.waterLevel(point.x, point.z);
+      const immersion = clamp((level - point.y + reach) / (reach * 2), 0, 1);
+      wet = Math.max(wet, immersion);
+      if (!immersion) continue;
+      const localVelocity = velocity.clone().add(new Vector3().crossVectors(rotation, arm));
+      const entrySpeed = Math.max(0, -localVelocity.y);
+      const mass = object.mass / stations.length;
+      const normal = mass * immersion * (GRAVITY * float
+        - localVelocity.y * (.36 + Math.min(5.3, entrySpeed * .16 + immersion * 1.5)));
+      const planing = part?.role === 'body'
+        ? Math.min(GRAVITY * .56, Math.hypot(localVelocity.x, localVelocity.z) ** 2 * .0024) * (1 - immersion) : 0;
+      const drag = (.23 + Math.min(2.6, Math.hypot(localVelocity.x, localVelocity.z) * .043)) * immersion * resistance;
+      body.addForceAtPoint(new Vector3(-localVelocity.x * mass * drag, normal + mass * planing * immersion,
+        -localVelocity.z * mass * drag), point, true);
+      if (entrySpeed >= fastest) {
+        fastest = entrySpeed;
+        leading = point;
+        entryVelocity = localVelocity;
+      }
+    }
+    const previous = this.waterContact.get(body.handle) ?? { wet: 0, splashAt: -10 };
+    if (!wet) {
+      this.waterContact.delete(body.handle);
+      return;
+    }
+    if (leading && wet > .08 && previous.wet <= .08 && this.time - previous.splashAt > .23) {
+      const surface = leading.clone();
+      surface.y = waterline;
+      const spray = clamp(.12 + fastest * .031 + velocity.length() * .005, .15, 2.1);
+      this.effects.waterEntry(surface, entryVelocity, spray);
+      previous.splashAt = this.time;
+      if (part && fastest > 6.4) {
+        const entry = (fastest - 5.6) * object.mass * .61;
+        part.waterImpact = { impulse: entry, splash: surface, velocity: entryVelocity };
+      }
+    } else if (part?.role === 'body' && wet < .86 && velocity.length() > 6 && this.time - previous.splashAt > .16) {
+      const wake = center.clone();
+      wake.y = waterline;
+      this.effects.waterWake(wake, velocity, Math.min(1, velocity.length() / 31));
+      previous.splashAt = this.time;
+    }
+    previous.wet = wet;
+    this.waterContact.set(body.handle, previous);
   }
 
   batch(key, geometry, material, position, size, rotation = UNIT_ROTATION) {
@@ -377,6 +398,8 @@ export class Environment {
     const geometry = new BoxGeometry(...size);
     const mesh = new Mesh(geometry, this.material(color, kind));
     mesh.position.set(...position);
+    mesh.updateMatrix();
+    mesh.matrixAutoUpdate = false;
     mesh.castShadow = mesh.receiveShadow = true;
     this.scene.add(mesh);
     const section = { mesh, size, color, kind, load };
@@ -491,10 +514,11 @@ export class Environment {
   }
 
   makeAirport() {
-    buildHarborAirport(this, hash, coastLine);
+    buildHarborAirport(this, hash);
+    buildHarborScenery(this, coastLine);
     const tree = new CylinderGeometry(1.1, 3.7, 1, 12);
     const scrub = this.material('#455b3e');
-    for (let i = 0; i < 2100; i++) {
+    for (let i = 0; i < 2100; i += this.lowQuality ? 2 : 1) {
       const x = -3600 + hash(i + 1, 39) * 4400;
       const z = (hash(i, 104) - .5) * 7800;
       const y = this.height(x, z);
@@ -512,7 +536,7 @@ export class Environment {
     const foliage = ['#213f36', '#2a483b', '#385240'].map((color) => this.material(color));
     const rock = ['#777872', '#686f71', '#8d8e82'].map((color) => this.material(color));
     const trunk = this.material('#515045');
-    for (let i = 0; i < 5200; i++) {
+    for (let i = 0; i < 5200; i += this.lowQuality ? 3 : 1) {
       const z = (hash(i, 88) - .5) * 9700;
       const slopeDistance = 150 + hash(i, 21) ** 1.52 * 3170;
       const x = valley(z) + (i % 2 ? -1 : 1) * slopeDistance;
@@ -554,19 +578,28 @@ export class Environment {
     this.time += dt;
     if (this.water) this.water.material.uniforms.time.value = this.time;
     this.damage.update(this.time);
-    if (this.fragments.length > 72) {
-      this.fragments = this.fragments.filter(({ object, mesh, born }) => {
-        if (this.time - born < 35 || (this.time - born < 64 && !object.body.isSleeping())) return true;
+  }
+
+  sync(cameraPosition, elapsed) {
+    if (elapsed) this.damage.stageFractures();
+    this.damage.shards.sync(this.time, cameraPosition);
+    let retained = 0;
+    for (const fragment of this.fragments) {
+      const { mesh, object, born } = fragment;
+      const age = this.time - born;
+      const position = object.body.translation();
+      mesh.position.set(position.x, position.y, position.z);
+      if (age > 28 || (age > 4 && mesh.position.distanceToSquared(cameraPosition) > 550 ** 2)) {
+        this.waterContact.delete(object.body.handle);
         this.physics.remove(object);
         this.scene.remove(mesh);
         mesh.geometry.dispose();
-        return false;
-      });
+        continue;
+      }
+      this.fragments[retained++] = fragment;
+      const q = object.body.rotation();
+      mesh.quaternion.set(q.x, q.y, q.z, q.w);
     }
-    for (const { mesh, object } of this.fragments) {
-      if (object.body.isSleeping()) continue;
-      mesh.position.copy(vec(object.body.translation()));
-      mesh.quaternion.copy(orientation(object.body));
-    }
+    this.fragments.length = retained;
   }
 }

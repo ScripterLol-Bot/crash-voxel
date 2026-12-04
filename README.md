@@ -16,8 +16,10 @@ crash-voxel/
 │   ├── aircraft.js
 │   ├── airframeDamage.js
 │   ├── airfield.js
+│   ├── harborScenery.js
 │   ├── destructibleWorld.js
 │   ├── sceneryDamage.js
+│   ├── shards.js
 │   ├── impactReport.js
 │   ├── particles.js
 │   ├── audio.js
@@ -69,14 +71,16 @@ Import the GitHub repository and leave **Root Directory** at the repository root
 
 The **Controls** dialog lists gamepad mappings. Tap **Touch** in the flight toolbar to show the stick, throttle, and function buttons. If enabled in **Settings**, the tilt reference is captured when the simulator receives the first sensor reading after launch.
 
+Open **Settings → Graphics quality** and select **Low Quality** to reduce resolution, simplify terrain and water, and turn off dynamic shadows and post-processing. Collision geometry and flight physics use the same settings in both presets.
+
 ## How the simulation works
 
 - A 120 Hz fixed step integrates gravity, aerodynamic forces, joint loads, suspension, and impacts. The wings model delayed stall and recovery separately on each side, with ground effect and propeller slipstream at low speed.
-- Hard contacts deform the skin and advance a crush front through the neighboring rigid airframe sections. Loose panels and separated sections carry their velocity and spin into the debris field.
-- Harbor Point has a continuous taxiway, runway exits, stand markings, and a graded apron. Gear can settle onto the runway. Along the shoreline, buoyancy and drag build as each part enters the water, with separate splash, wake, and impact responses.
+- Hard contacts deform the skin and advance a crush front through neighboring airframe sections. In a steep, high-speed ground impact, the airframe absorbs energy through progressive collapse and sheds panels as it folds.
+- Harbor Point has a continuous taxiway, runway exits, stand markings, a graded apron, a container port, and a coastal town. Along the shoreline, buoyancy and drag build as each part enters the water, with separate splash, wake, and impact responses.
 - Glass District has lit façades, plazas, and river crossings. Small fragments chip the visible façade. Large collisions release nearby pieces in stages. Coldfall Range has a river, wooded slopes, rock bands, and snowfields.
 - Three.js renders metallic and roughness materials, cascaded shadows, procedural cloud layers, water, bloom, and four camera modes. Audio uses oscillators and filtered noise. Spoken warnings use the browser’s speech synthesis when available.
-- Ten seconds after a substantial impact, the flight recorder shows the first contact, speed, remaining airframe integrity, separated sections, and fictional occupant outcomes. Close the report to inspect the wreckage, or reopen it from the flight view.
+- Impact Analysis records four seconds of simulation after a substantial impact. Open it from the flight view for live readings, or wait for the completed report with speed, pitch, peak deceleration, impact impulse, structural damage, and an event timeline.
 
 Aircraft and structural coefficients are tuned for fictional game scenarios. Rigid-body joints drive fracture, and the renderer deforms the affected meshes.
 

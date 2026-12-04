@@ -88,17 +88,27 @@ export class Aerodynamics {
       part.physics.body.resetForces(false);
       part.physics.body.resetTorques(false);
       part.aeroLoad = 0;
+      if (part.role === 'engine') part.power = part.attached ? this.rpm * part.health : 0;
     }
     for (const part of craft.parts) {
       const body = part.physics.body;
       const point = vec(body.worldCom());
-      const local = vec(body.linvel()).sub(windAt(point, time, this.gusty, this.map)).applyQuaternion(inverse);
-      const v = local.length();
+      if (part.retired || body.isSleeping()) continue;
+      const flow = vec(body.linvel()).sub(windAt(point, time, this.gusty, this.map));
+      const v = flow.length();
       if (!part.attached || craft.wrecked) {
-        if (position.y < -10 || v < .05 || body.isSleeping()) continue;
-        body.addForce(local.applyQuaternion(rotation).multiplyScalar(-.19 * density * v * part.dragArea), false);
+        if (point.y < -10 || v < .05) continue;
+        const rotation = orientation(body);
+        const direction = flow.clone().divideScalar(v).applyQuaternion(rotation.clone().invert());
+        const { x, y, z } = part.size;
+        const area = Math.abs(direction.x) * y * z + Math.abs(direction.y) * x * z + Math.abs(direction.z) * x * y;
+        const drag = Math.min(.36 * airDensity(point.y) * v * v * area, body.mass() * 24);
+        // The broad face catches air off center as the wreckage tumbles.
+        const arm = new Vector3(x * .08, 0, z * .11).applyQuaternion(rotation);
+        body.addForceAtPoint(flow.multiplyScalar(-drag / v), point.add(arm), false);
         continue;
       }
+      const local = flow.applyQuaternion(inverse);
       const health = .12 + part.health ** 1.2 * .88;
       const partialQ = .5 * airDensity(point.y) * v * v;
       let force = new Vector3();

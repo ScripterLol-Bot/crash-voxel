@@ -2,10 +2,10 @@ const get = (id) => document.getElementById(id);
 const icon = (name) => '<svg aria-hidden="true"><use href="#i-' + name + '"></use></svg>';
 const maps = [
   { id: 'city', name: 'Glass District', description: 'Metropolis', icon: 'city', position: '0%' },
-  { id: 'coast', name: 'Harbor Point', description: 'Airport & coastline', icon: 'runway', position: '50%' },
+  { id: 'coast', name: 'Harbor Point', description: 'Airport, cargo port & coastal town', icon: 'runway', position: '50%' },
   { id: 'alpine', name: 'Coldfall Range', description: 'Alpine mountains', icon: 'mountain', position: '100%' },
 ];
-const preferences = { aircraft: 'atlas', map: 'coast', weather: 'clear', sun: 'golden', autoCamera: true, sound: true };
+const preferences = { aircraft: 'atlas', map: 'coast', weather: 'clear', sun: 'golden', quality: 'standard', autoCamera: true, sound: true };
 try {
   const saved = JSON.parse(localStorage.getItem('faultline-flight') || '{}');
   for (const key of Object.keys(preferences)) {
@@ -25,7 +25,7 @@ let roster = [];
 let simulation;
 let tiltEnabled = false;
 
-for (const [key, id] of [['weather', 'weather'], ['sun', 'sun'], ['autoCamera', 'auto-camera'], ['sound', 'sound']]) {
+for (const [key, id] of [['weather', 'weather'], ['sun', 'sun'], ['quality', 'quality'], ['autoCamera', 'auto-camera'], ['sound', 'sound']]) {
   const control = get(id);
   const property = control.type === 'checkbox' ? 'checked' : 'value';
   control[property] = preferences[key];

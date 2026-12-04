@@ -14,6 +14,11 @@ const STRIPE = '#f2eee3';
 const YELLOW = '#e0af42';
 const toVectors = (points, height) => points.map(([x, z]) => new Vector3(x, height, z));
 
+export function isRunwayContact(point) {
+  return Math.abs(point.x - RUNWAY_X) <= 34 && Math.abs(point.z) <= RUNWAY_END
+    && Math.abs(point.y - PAVE) < 1.4;
+}
+
 function pavedMaterial(prepareMaterial, seed, color) {
   const size = 128;
   const data = new Uint8Array(size * size * 4);
@@ -46,7 +51,7 @@ function samplePath(points, y, turn = true) {
   return turn ? new CatmullRomCurve3(input).getSpacedPoints(Math.max(22, points.length * 13)) : input;
 }
 
-export function ribbon(env, path, width, material, { collision = false, offset = 0, surfaceLift } = {}) {
+export function ribbon(env, path, width, material, { collision = false, offset = 0, surfaceLift, surface } = {}) {
   if (path.length < 2) return;
   const vertices = [], uv = [], triangles = [];
   for (let i = 0; i < path.length; i++) {
@@ -74,7 +79,7 @@ export function ribbon(env, path, width, material, { collision = false, offset =
   const mesh = new Mesh(geometry, material);
   mesh.receiveShadow = true;
   env.scene.add(mesh);
-  if (collision) env.physics.addFixed(RAPIER.ColliderDesc.trimesh(positions, indices), [0, 0, 0], { type: 'terrain' });
+  if (collision) env.physics.addFixed(RAPIER.ColliderDesc.trimesh(positions, indices), [0, 0, 0], { type: 'terrain', surface });
   return mesh;
 }
 
@@ -102,10 +107,11 @@ function fixture(env, x, z, color, size = .42, y = PAVE + .055) {
   env.box([x, y, z], [size, .14, size], color, 'light');
 }
 
-export function buildHarborAirport(env, seed, coastline) {
-  const asphalt = pavedMaterial(env.prepareMaterial, seed, '#383b3e');
-  const taxiway = pavedMaterial(env.prepareMaterial, seed, '#505252');
-  const apron = pavedMaterial(env.prepareMaterial, seed, '#929088');
+export function buildHarborAirport(env, seed) {
+  const pavement = (color) => env.lowQuality ? env.material(color) : pavedMaterial(env.prepareMaterial, seed, color);
+  const asphalt = pavement('#383b3e');
+  const taxiway = pavement('#505252');
+  const apron = pavement('#929088');
   const shoulder = env.material('#262d32');
   const white = env.material(STRIPE);
   const yellow = env.material(YELLOW);
@@ -114,7 +120,10 @@ export function buildHarborAirport(env, seed, coastline) {
 
   const runway = samplePath([[RUNWAY_X, -RUNWAY_END], [RUNWAY_X, RUNWAY_END]], PAVE + .036);
   ribbon(env, runway.map((point) => point.clone().setY(PAVE - .035)), 85, shoulder);
-  ribbon(env, runway, 68, asphalt, { collision: true });
+  ribbon(env, runway, 68, asphalt);
+  const runwayDepth = .48;
+  env.physics.addFixed(RAPIER.ColliderDesc.cuboid(34, runwayDepth, RUNWAY_END),
+    [RUNWAY_X, PAVE + .036 - runwayDepth, 0], { type: 'terrain', surface: 'Runway' });
   for (const side of [-1, 1]) {
     const edge = RUNWAY_X + side * 31;
     paint([[edge, -1510], [edge, 1510]], .66, white);
@@ -141,7 +150,7 @@ export function buildHarborAirport(env, seed, coastline) {
     env.box([RUNWAY_X, PAVE + .076, z], [.92, .018, 23], STRIPE, 'concrete');
   }
 
-  ribbon(env, samplePath([[-570, -795], [-570, 840]], PAVE - .015), 300, apron, { collision: true });
+  ribbon(env, samplePath([[-570, -795], [-570, 840]], PAVE - .015), 300, apron, { collision: true, surface: 'Apron' });
   for (let z = -759; z < 838; z += 47) {
     env.box([-570, PAVE + .009, z], [297, .016, .13], '#6f706b', 'concrete');
   }
@@ -160,7 +169,7 @@ export function buildHarborAirport(env, seed, coastline) {
   for (const route of links) {
     const path = samplePath(route.points, PAVE, true);
     ribbon(env, path.map((point) => point.clone().setY(PAVE - .04)), route.width + 6, shoulder);
-    ribbon(env, path, route.width, taxiway, { collision: true });
+    ribbon(env, path, route.width, taxiway, { collision: true, surface: 'Taxiway' });
     const centerline = path.filter((point) => point.x < RUNWAY_X - 40)
       .map((point) => point.clone().setY(PAVE + .047));
     ribbon(env, centerline, .41, yellow);
@@ -227,16 +236,6 @@ export function buildHarborAirport(env, seed, coastline) {
     const p = [-760 + i * 38, 15, 946];
     const tank = env.section(p, [25, 15, 25], '#aeb4b0', 'tank', .69);
     tank.mesh.geometry.dispose();
-    tank.mesh.geometry = new CylinderGeometry(12.5, 12.5, 15, 48);
-  }
-
-  for (let i = 0; i < 6; i++) {
-    const z = -1290 + i * 180;
-    const x = coastline(z) - 35;
-    env.box([x + 85, 2.4, z], [204, 4.6, 32], '#677273', 'concrete');
-    for (let j = 0; j < 5; j++) {
-      env.box([x + 14 + j * 32, 2.7, z - 33], [19, 3, 8.7], j % 2 ? '#d48e57' : '#6a8290', 'concrete');
-      env.box([x + 18 + j * 32, 5, z - 33], [7.4, 1.9, 5.6], '#e0ded2', 'concrete');
-    }
+    tank.mesh.geometry = new CylinderGeometry(12.5, 12.5, 15, env.lowQuality ? 16 : 48);
   }
 }

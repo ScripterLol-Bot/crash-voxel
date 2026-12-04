@@ -1,19 +1,30 @@
+import { CRUMPLED_THRESHOLD } from './airframeDamage.js';
+
 const get = (id) => document.getElementById(id);
-const DELAY_MS = 10000;
-const manifest = { atlas: 146, vortex: 1, kestrel: 8, titan: 44 };
+const RECORD_SECONDS = 4;
+const CONTACT_INTERVAL = .18;
+const MAX_TIMELINE_EVENTS = 64;
+const DECELERATION_SAMPLES = 6;
+const number = new Intl.NumberFormat('en', { maximumFractionDigits: 1 });
+const knots = (speed) => Math.round(speed * 1.943844) + ' kt';
+const impulse = (value) => number.format(value / 1000) + ' kN·s';
 
 export function reportSnapshot(craft) {
-  const damaged = craft.parts.filter((part) => !part.attached || part.health < .35).length;
-  const integrity = craft.parts.reduce((sum, part) => sum + (part.attached ? part.health * part.mass : 0), 0) / craft.spec.mass;
-  const separated = craft.parts.filter((part) => !part.attached).length;
-  const people = manifest[craft.spec.id] ?? 1;
-  const ejected = craft.spec.id === 'vortex' && craft.byId.get('seat')?.ejected;
-  // Fixed story outcomes vary only by broad in-game event state.
-  const story = ejected ? [0, 0] : craft.wrecked ? [.23, .31] : damaged > 3 ? [.24, .06] : [.12, 0];
-  const deceased = Math.min(people, Math.round(people * story[1]));
-  const injured = Math.min(people - deceased, Math.round(people * story[0]));
-  return { integrity: Math.round(100 * integrity), separated, people,
-    survivors: people - deceased, uninjured: people - deceased - injured, injured, deceased };
+  let weighted = 0, separated = 0, crushed = 0;
+  for (const part of craft.parts) {
+    if (part.attached) weighted += part.health * part.mass;
+    else separated++;
+    if (part.crush >= CRUMPLED_THRESHOLD) crushed++;
+  }
+  return { integrity: Math.round(100 * weighted / craft.spec.mass), separated, crushed };
+}
+
+function describe(event) {
+  if (event.type === 'contact') return event.surface + ' · ' + event.section + ' · ' + impulse(event.impulse);
+  if (event.type === 'collapse') return 'Progressive airframe collapse';
+  if (event.type === 'fire') return event.section + ' caught fire';
+  if (event.type === 'separation') return event.section + ' separated';
+  return event.section + ' crumpled';
 }
 
 export class ImpactReport {
@@ -23,69 +34,106 @@ export class ImpactReport {
     this.dialog = get('impact-dialog');
     this.status = get('report-status');
     this.reopen = get('report-reopen');
-    this.onRestart = onRestart;
+    this.timeline = get('impact-timeline');
+    this.deceleration = new Float32Array(DECELERATION_SAMPLES);
     for (const id of ['impact-close', 'impact-inspect']) {
       get(id).addEventListener('click', () => this.dialog.close(), { signal });
     }
     get('impact-restart').addEventListener('click', () => {
       this.reset();
-      this.onRestart();
+      onRestart();
     }, { signal });
     this.reopen.addEventListener('click', () => this.show(), { signal });
     this.dialog.addEventListener('close', () => get('surface').focus({ preventScroll: true }), { signal });
     this.reset();
   }
 
-  begin(details, start, craft) {
-    if (!details || this.details) return;
-    this.details = details;
-    this.start = start;
+  begin(details, craft) {
+    if (this.first) return;
+    this.first = details;
     this.craft = craft;
-    this.status.querySelector('b').textContent = '10';
-    this.status.hidden = false;
-    this.timer = setTimeout(() => this.finish(), Math.max(0, DELAY_MS - (performance.now() - start)));
+    this.elapsed = 0;
+    this.contacts = 0;
+    this.maxDeceleration = this.decelerationSum = this.decelerationIndex = 0;
+    this.deceleration.fill(0);
+    this.nextDraw = 0;
+    this.lastContact = -Infinity;
+    this.status.textContent = 'Recording impact…';
+    this.status.hidden = this.reopen.hidden = false;
   }
 
-  tick(now) {
-    if (!this.details || this.snapshot) return;
-    const remaining = Math.max(0, DELAY_MS - (now - this.start));
-    const number = String(Math.ceil(remaining / 1000));
-    const count = this.status.querySelector('b');
-    if (count.textContent !== number) count.textContent = number;
-    if (!remaining) this.finish();
+  record(event) {
+    if (!this.first || this.snapshot || event.time - this.first.time > RECORD_SECONDS) return;
+    if (event.type === 'contact') {
+      this.contacts++;
+      if (!this.strongest || event.impulse > this.strongest.impulse) this.strongest = event;
+      if (event.time - this.lastContact < CONTACT_INTERVAL) return;
+      this.lastContact = event.time;
+    }
+    if (this.events.length < MAX_TIMELINE_EVENTS) this.events.push(event);
   }
 
-  finish() {
-    if (!this.details || this.snapshot) return;
-    clearTimeout(this.timer);
-    this.snapshot = reportSnapshot(this.craft);
-    this.status.hidden = true;
-    this.reopen.hidden = false;
-    this.show();
+  sample(time, deceleration) {
+    if (!this.first || this.snapshot || time - this.first.time > RECORD_SECONDS) return;
+    const index = this.decelerationIndex;
+    this.decelerationSum += deceleration - this.deceleration[index];
+    this.deceleration[index] = deceleration;
+    this.decelerationIndex = (index + 1) % DECELERATION_SAMPLES;
+    this.maxDeceleration = Math.max(this.maxDeceleration, this.decelerationSum / DECELERATION_SAMPLES);
+  }
+
+  tick(time) {
+    if (!this.first || this.snapshot) return;
+    this.elapsed = Math.max(0, time - this.first.time);
+    if (this.elapsed >= RECORD_SECONDS) {
+      this.snapshot = reportSnapshot(this.craft);
+      this.status.hidden = true;
+      this.show();
+    } else if (this.dialog.open && time >= this.nextDraw) {
+      this.nextDraw = time + .2;
+      this.render();
+    }
   }
 
   show() {
-    if (!this.snapshot || this.dialog.open) return;
-    const snapshot = this.snapshot;
+    if (!this.first) return;
+    this.render();
+    if (!this.dialog.open) this.dialog.showModal();
+  }
+
+  render() {
+    const snapshot = this.snapshot ?? reportSnapshot(this.craft);
+    const first = this.first;
+    const strongest = this.strongest ?? first;
     const text = {
       'impact-flight': this.aircraft.name + ' · ' + this.map.name,
-      'impact-survived': snapshot.survivors + ' of ' + snapshot.people + ' on board survived',
-      'outcome-safe': snapshot.uninjured,
-      'outcome-injured': snapshot.injured,
-      'outcome-deceased': snapshot.deceased,
-      'impact-contact': this.details.surface + ' · ' + this.details.section,
-      'impact-speed': Math.round(this.details.speed * 1.943844) + ' kt',
+      'impact-window': this.snapshot ? 'First 4 seconds after impact' : 'Recording · ' + this.elapsed.toFixed(1) + ' / 4 s',
+      'impact-contact': first.surface + ' · ' + first.section,
+      'impact-speed': knots(first.speed),
+      'impact-normal-speed': knots(first.inward),
+      'impact-pitch': number.format(first.pitch) + '°',
+      'impact-impulse': impulse(strongest.impulse) + ' · ' + strongest.section,
+      'impact-deceleration': number.format(this.maxDeceleration) + ' g',
       'impact-integrity': snapshot.integrity + '%',
       'impact-separated': snapshot.separated,
+      'impact-crushed': snapshot.crushed,
+      'impact-contacts': this.contacts,
     };
     for (const [id, value] of Object.entries(text)) get(id).textContent = String(value);
-    this.dialog.showModal();
+    while (this.timeline.childElementCount < this.events.length) {
+      const event = this.events[this.timeline.childElementCount];
+      const row = document.createElement('li');
+      const time = document.createElement('time');
+      time.textContent = '+' + (event.time - first.time).toFixed(2) + ' s';
+      row.append(time, document.createTextNode(describe(event)));
+      this.timeline.append(row);
+    }
   }
 
   reset() {
-    clearTimeout(this.timer);
-    this.details = this.snapshot = null;
-    this.craft = null;
+    this.first = this.strongest = this.snapshot = this.craft = null;
+    this.events = [];
+    this.timeline.replaceChildren();
     this.status.hidden = this.reopen.hidden = true;
     if (this.dialog.open) this.dialog.close();
   }

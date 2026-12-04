@@ -17,7 +17,8 @@ export class FlightAudio {
     this.context = context;
     this.prop = !!spec.prop;
     this.lastWarning = -10;
-    this.lastNoise = -10;
+    this.pending = { blast: null, contact: null, scrape: null };
+    this.last = { blast: -10, contact: -10, scrape: -10 };
     if (!context) return;
     this.output = context.createGain();
     this.output.gain.value = .40;
@@ -72,19 +73,35 @@ export class FlightAudio {
 
   impact(strength, type) {
     if (!this.context) return;
+    const group = type === 'blast' ? 'blast' : type === 'scrape' ? 'scrape' : 'contact';
+    const current = this.pending[group];
+    const priority = strength * (type === 'break' ? 1.4 : 1);
+    if (!current || priority > current.priority) this.pending[group] = { strength, type, priority };
+  }
+
+  flushImpacts() {
+    if (!this.context) return;
     const at = this.context.currentTime;
-    if (at - this.lastNoise < .08 && strength < .5) return;
-    this.lastNoise = at;
+    for (const group in this.pending) {
+      const event = this.pending[group];
+      this.pending[group] = null;
+      if (!event || at - this.last[group] < (group === 'blast' ? .15 : .075)) continue;
+      this.last[group] = at;
+      this.playImpact(event.strength, event.type, at);
+    }
+  }
+
+  playImpact(strength, type, at) {
     const source = this.context.createBufferSource();
     source.buffer = this.noise;
     const filter = this.context.createBiquadFilter();
     const gain = this.context.createGain();
     const blast = type === 'blast';
-    const metallic = type === 'metal' || type === 'scrape';
-    const duration = blast ? 1.34 : type === 'water' ? .66 : metallic ? .25 : .59;
+    const metallic = type === 'metal' || type === 'scrape' || type === 'break';
+    const duration = blast ? .80 + strength * .30 : type === 'water' ? .66 : metallic ? .16 + Math.min(.36, strength * .18) : .45;
     filter.type = metallic ? 'bandpass' : 'lowpass';
     filter.Q.value = metallic ? (type === 'scrape' ? 4.7 : 1.68) : 0;
-    filter.frequency.setValueAtTime(blast ? 200 : type === 'water' ? 1120 : metallic ? 2770 : 720, at);
+    filter.frequency.setValueAtTime(blast ? 200 : type === 'water' ? 1120 : type === 'break' ? 1750 + strength * 420 : metallic ? 2770 : 720, at);
     filter.frequency.exponentialRampToValueAtTime(blast ? 37 : metallic ? 220 : 85, at + duration * .83);
     gain.gain.setValueAtTime(.005, at);
     gain.gain.linearRampToValueAtTime(Math.min(1.7, strength * (blast ? 1.7 : .91)), at + .014);

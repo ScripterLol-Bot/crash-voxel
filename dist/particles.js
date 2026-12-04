@@ -1,7 +1,6 @@
 import {
-  AdditiveBlending, Color, DoubleSide, InstancedBufferAttribute,
-  InstancedBufferGeometry, Mesh, MeshBasicMaterial, NormalBlending, PlaneGeometry,
-  PointLight, RingGeometry, ShaderMaterial, Vector3,
+  Color, CustomBlending, DynamicDrawUsage, InstancedBufferAttribute,
+  InstancedBufferGeometry, Mesh, OneFactor, OneMinusSrcAlphaFactor, PlaneGeometry, ShaderMaterial, Vector3,
 } from 'three';
 
 const UP = new Vector3(0, 1, 0);
@@ -10,14 +9,13 @@ const palette = Object.fromEntries(Object.entries({
   spray: '#d2e7f0', vapor: '#d2dae1', burner: '#7ba9ff', embers: '#ff3214',
 }).map(([key, color]) => [key, new Color(color)]));
 
-function randomVector(random) {
-  const angle = random() * Math.PI * 2;
-  const y = random() * 2 - 1;
-  const r = Math.sqrt(1 - y * y);
-  return new Vector3(Math.cos(angle) * r, y, Math.sin(angle) * r);
-}
+const MIN_DISTANCE = 4;
+// Limit the total projected billboard area as well as the number of particles.
+const SMOKE_SCREEN_BUDGET = 1.0;
+const GLOW_SCREEN_BUDGET = .44;
+const backToFront = (a, b) => b.depth - a.depth;
 
-function batch(scene, additive, capacity) {
+function batch(scene, capacity) {
   const base = new PlaneGeometry(1, 1);
   const geometry = new InstancedBufferGeometry();
   geometry.index = base.index;
@@ -28,10 +26,14 @@ function batch(scene, additive, capacity) {
     plumeColor: new InstancedBufferAttribute(new Float32Array(capacity * 3), 3),
     plume: new InstancedBufferAttribute(new Float32Array(capacity * 4), 4),
   };
-  for (const [name, attribute] of Object.entries(properties)) geometry.setAttribute(name, attribute);
+  for (const [name, attribute] of Object.entries(properties)) {
+    geometry.setAttribute(name, attribute.setUsage(DynamicDrawUsage));
+  }
   geometry.instanceCount = 0;
+  // Premultiplied alpha lets hot particles add light and smoke absorb it in the same draw.
   const material = new ShaderMaterial({
-    transparent: true, depthWrite: false, blending: additive ? AdditiveBlending : NormalBlending,
+    transparent: true, depthWrite: false, blending: CustomBlending,
+    blendSrc: OneFactor, blendDst: OneMinusSrcAlphaFactor,
     vertexShader: `
       attribute vec3 center; attribute vec3 plumeColor; attribute vec4 plume;
       varying vec2 vuv; varying vec3 rgb; varying vec3 data;
@@ -44,38 +46,45 @@ function batch(scene, additive, capacity) {
       }`,
     fragmentShader: `
       varying vec2 vuv; varying vec3 rgb; varying vec3 data;
-      float h(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
-      float n(vec2 p){
-        vec2 i=floor(p), f=fract(p); f=f*f*(3.-2.*f);
-        return mix(mix(h(i),h(i+vec2(1.,0.)),f.x),mix(h(i+vec2(0.,1.)),h(i+vec2(1.)),f.x),f.y);
-      }
-      void main(){
+      void main() {
         vec2 q=vuv*2.-1.;
-        float r=length(q);
-        float soft=1.-smoothstep(.12,.99,r);
-        float grain=n(vuv*5.+data.z*11.)*.65+n(vuv*12.-data.z*7.)*.35;
-        float opacity=soft*smoothstep(.09,.78,grain+soft*.29)*data.x;
-        gl_FragColor=vec4(rgb*(.56+.64*grain+.07*q.y),opacity);
+        float edge=dot(q,q);
+        if (edge >= 1.) discard;
+        float seed=abs(data.z)*6.283;
+        float edgeNoise=sin(q.x*8.+seed)*sin(q.y*7.-seed);
+        float soft=1.-smoothstep(.03,.99,edge);
+        float opacity=soft*smoothstep(.02,.65,soft+edgeNoise*.24)*data.x;
+        gl_FragColor=vec4(rgb*(.85+.15*edgeNoise+.07*q.y),opacity);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
+        gl_FragColor.rgb *= opacity;
+        if (data.z < 0.) gl_FragColor.a = 0.;
       }`,
   });
   const mesh = new Mesh(geometry, material);
   mesh.frustumCulled = false;
-  mesh.renderOrder = additive ? 5 : 4;
+  mesh.renderOrder = 4;
   scene.add(mesh);
-  return { geometry, properties, capacity };
+  return { geometry, properties };
 }
 
 export class FlightParticles {
-  constructor(scene, audio, onMajor) {
-    Object.assign(this, { scene, audio, onMajor });
-    this.solid = batch(scene, false, 10000);
-    this.glow = batch(scene, true, 7800);
-    this.particles = [];
-    this.waves = [];
+  constructor(scene, audio, onMajor, lowQuality = false) {
+    Object.assign(this, { audio, onMajor });
+    const capacity = lowQuality ? 224 : 512;
+    this.frameEmission = lowQuality ? 72 : 144;
+    this.burstLimit = lowQuality ? 36 : 72;
+    this.coverageScale = lowQuality ? .6 : 1;
+    this.batch = batch(scene, capacity);
+    this.free = Array.from({ length: capacity }, () => ({ position: new Vector3(), velocity: new Vector3() }));
+    this.active = [];
+    this.sorted = [];
     this.clock = new Map();
+    this.direction = new Vector3();
+    this.viewPoint = new Vector3();
     this.seed = 10571;
+    this.emitted = 0;
+    this.impactBurst = 0;
   }
 
   random() {
@@ -83,149 +92,177 @@ export class FlightParticles {
     return this.seed / 4294967296;
   }
 
-  emit(type, position, velocity, settings) {
-    const jitter = randomVector(() => this.random());
+  emit(type, position, velocity, spread, life, size, growth, gravity, opacity, additive = false, burst = false) {
+    if (!this.free.length || this.emitted >= (burst ? this.frameEmission : this.frameEmission / 2)
+        || (!burst && this.free.length < this.burstLimit)) return;
+    this.emitted++;
+    const item = this.free.pop();
+    const angle = this.random() * Math.PI * 2;
+    const y = this.random() * 2 - 1;
+    const r = Math.sqrt(1 - y * y);
     const amount = this.random();
-    this.particles.push({
-      type, position: position.clone(), velocity: velocity.clone().addScaledVector(jitter, settings.spread * (.26 + amount * .74)),
-      life: settings.life * (.65 + amount * .70), age: 0, size: settings.size * (.52 + this.random()),
-      opacity: settings.opacity ?? .90, roll: this.random() * 6.28, spin: (this.random() - .5) * 1.34,
-      growth: settings.growth, gravity: settings.gravity, seed: this.random(), additive: settings.additive,
-    });
+    item.type = type;
+    item.position.copy(position);
+    item.velocity.set(Math.cos(angle) * r, y, Math.sin(angle) * r)
+      .multiplyScalar(spread * (.26 + amount * .74)).add(velocity);
+    item.life = life * (.72 + amount * .56);
+    item.age = 0;
+    item.size = size * (.62 + this.random() * .76);
+    item.opacity = opacity;
+    item.roll = this.random() * 6.28;
+    item.spin = (this.random() - .5) * 1.34;
+    item.growth = growth;
+    item.gravity = gravity;
+    item.seed = (this.random() * .99 + .01) * (additive ? -1 : 1);
+    this.active.push(item);
   }
 
   impact(position, strength, type) {
     this.audio.impact(strength, type);
-    const direction = new Vector3(0, 8 * strength, 0);
+    if (this.impactBurst >= this.burstLimit || this.emitted >= this.frameEmission * .75) return;
+    const direction = this.direction.set(0, 5 * strength, 0);
+    const scrape = type === 'scrape';
     const water = type === 'water';
-    const dust = type === 'dust';
-    const sparks = type === 'metal' || type === 'scrape';
-    const number = Math.ceil(17 + strength * (dust ? 130 : 76));
-    for (let i = 0; i < number; i++) {
-      if (sparks) this.emit('spark', position, direction, { spread: 8 + 24 * strength, life: .64, size: .42 + strength * .62,
-        growth: -.15, gravity: -14, additive: true });
-      if (type !== 'scrape') this.emit(water ? 'spray' : 'dust', position, direction, {
-        spread: (dust ? 12 : 7) + strength * (water ? 24 : 8), life: water ? 1.22 : 4 + 2 * strength,
-        size: water ? 1.8 : 2.3 + 3 * strength, growth: water ? 2.4 : 4.4 + strength * 3.2,
-        gravity: water ? -15 : .48, additive: false, opacity: water ? .8 : .48,
-      });
+    const sparks = type === 'metal' || type === 'break' || scrape;
+    const count = Math.min(36, Math.ceil(4 + strength * 17), this.burstLimit - this.impactBurst);
+    this.impactBurst += count;
+    for (let i = 0; i < count; i++) {
+      if (sparks && (scrape || i % 2 === 0)) {
+        this.emit('spark', position, direction, 8 + 22 * strength, .44, .27 + strength * .28, -.12, -14, .94, true, true);
+      }
+      if (!scrape) {
+        this.emit(water ? 'spray' : 'dust', position, direction, 8 + 9 * strength, water ? .85 : 1.25 + .39 * strength,
+          2 + 1.8 * strength, 2.1 + strength, water ? -12 : .48, .49, false, true);
+      }
     }
   }
 
   majorImpact(position, strength, details) { this.onMajor(position.clone(), strength, details); }
 
+  crumble(position, normal, strength, first) {
+    this.audio.impact(strength, first ? 'break' : 'dust');
+    const direction = this.direction.copy(normal).multiplyScalar(first ? 7 : 4);
+    const count = Math.min(first ? 38 : 12, Math.max(0, this.burstLimit - this.impactBurst));
+    this.impactBurst += count;
+    for (let i = 0; i < count; i++) {
+      const grit = i % 5 === 0;
+      this.emit(grit ? 'spark' : 'dust', position, direction, (first ? 29 : 15) * strength,
+        grit ? .46 : 1.9 + strength * .6, grit ? .35 : 3.4 + strength * 1.6,
+        grit ? -.14 : 3.2, grit ? -14 : .3, grit ? .8 : .69, grit, true);
+    }
+  }
+
   waterEntry(position, velocity, strength) {
     this.audio.impact(strength, 'water');
-    const direction = velocity.clone().multiplyScalar(.24);
+    const direction = this.direction.copy(velocity).multiplyScalar(.24);
     direction.y = 9 + strength * 18;
-    for (let i = 0; i < 24 + strength * 112; i++) {
+    const count = Math.min(44, Math.ceil(7 + strength * 18), this.burstLimit - this.impactBurst);
+    this.impactBurst += count;
+    for (let i = 0; i < count; i++) {
       const mist = i % 4 === 0;
-      this.emit(mist ? 'vapor' : 'spray', position, direction, {
-        spread: 7 + 17 * strength, life: mist ? 3 : 1.4 + strength * .29,
-        size: (mist ? 2.3 : 1.03) + strength * 1.32, growth: mist ? 7.2 : 2.2,
-        gravity: mist ? -4.2 : -20, opacity: mist ? .50 : .84,
-      });
+      this.emit(mist ? 'vapor' : 'spray', position, direction, 7 + 14 * strength, mist ? 1.44 : .87,
+        (mist ? 1.7 : .8) + strength, mist ? 3.6 : 1.8, mist ? -4.2 : -20, mist ? .44 : .83, false, true);
     }
   }
 
   waterWake(position, velocity, strength) {
-    const drift = velocity.clone().multiplyScalar(.12);
+    const drift = this.direction.copy(velocity).multiplyScalar(.12);
     drift.y = .25;
-    for (let i = 0; i < 5; i++) {
-      this.emit('spray', position, drift, { spread: 1.3, life: 1.08, size: .35 + strength * 1.9,
-        growth: 2.4, gravity: -.7, opacity: .38 });
+    for (let i = 0; i < 3; i++) {
+      this.emit('spray', position, drift, 1.3, .84, .35 + strength * 1.5, 1.8, -.7, .38);
     }
   }
 
   blast(position, strength) {
     this.audio.impact(strength, 'blast');
-    for (let i = 0; i < 186; i++) {
-      const direction = new Vector3(0, 11 * strength, 0);
+    const direction = this.direction.set(0, 11 * strength, 0);
+    const count = Math.ceil(12 + strength * 20);
+    this.emit('flame', position, direction, 0, .18, 10 * strength, 9, 1, 1, true, true);
+    for (let i = 0; i < count; i++) {
       this.emit(i % 3 ? 'flame' : 'embers', position, direction,
-        { spread: 50 * strength, life: 1.1, size: 3.9 * strength, growth: 12.9 * strength, gravity: 6, additive: true });
-      if (i % 2 === 0) this.emit('smoke', position, direction,
-        { spread: 22 * strength, life: 8.8, size: 4.5 * strength, growth: 3.08 * strength, gravity: 1.6 });
+        36 * strength, .66, 2.8 * strength, 5.6 * strength, 6, .96, true, true);
+      if (i % 3 === 0) this.emit('smoke', position, direction,
+        14 * strength, 2.5, 4 * strength, 1.8 * strength, 1.6, .73, false, true);
     }
-    const light = new PointLight('#ff7438', 23700 * strength, 130 * strength, 2);
-    light.position.copy(position).addScaledVector(UP, 4);
-    const material = new MeshBasicMaterial({ color: '#ffd5a6', transparent: true, opacity: .47, depthWrite: false, side: DoubleSide });
-    const ring = new Mesh(new RingGeometry(.87, 1, 112), material);
-    ring.rotation.x = -Math.PI / 2;
-    ring.position.copy(position).addScaledVector(UP, 1);
-    this.scene.add(light, ring);
-    this.waves.push({ light, ring, strength, age: 0 });
   }
 
   burn(key, position, velocity, dt, age, size) {
-    let time = (this.clock.get(key) ?? 0) + dt * (age < 20 ? 25 : 14);
-    while (time >= 1) {
-      time--;
-      const rise = velocity.clone().multiplyScalar(.44).addScaledVector(UP, 2.4 + size);
-      this.emit('flame', position, rise, { spread: 4.5, life: .83, size: .82 + size * .65,
-        growth: 3.1, gravity: 2, additive: true });
-      this.emit('smoke', position, rise, { spread: 4.0, life: 10.5, size: 2 + size * .80,
-        growth: 2.85, gravity: 1.7, opacity: .80 });
-      if (this.random() > .71) this.emit('spark', position, rise, { spread: 10.5, life: .77,
-        size: .40 + size * .19, growth: .05, gravity: -10.3, additive: true });
-    }
-    this.clock.set(key, time);
+    const time = (this.clock.get(key) ?? 0) + dt * (age < 4 ? 7 : 3);
+    this.clock.set(key, time % 1);
+    if (time < 1) return;
+    const rise = this.direction.copy(velocity).multiplyScalar(.32).addScaledVector(UP, 2.4 + size);
+    this.emit('flame', position, rise, 2.7, .58, .6 + size * .42, 1.8, 2, .93, true);
+    this.emit('smoke', position, rise, 3.2, 2.3, 1.6 + size * .43, 1.7, 1.7, .58);
   }
 
   leak(position, velocity, size) {
-    this.emit('vapor', position, velocity.clone().multiplyScalar(.82), { spread: 3, life: 2.75,
-      size: .38 + size * .37, growth: 2.05, gravity: -2.1, opacity: .43 });
+    this.emit('vapor', position, this.direction.copy(velocity).multiplyScalar(.82),
+      2, 1.04, .38 + size * .37, 1.4, -2.1, .37);
   }
 
   exhaust(position, velocity, radius) {
-    this.emit('burner', position, velocity, { spread: 2.1, life: .26, size: radius * 1.48,
-      growth: 6.4, gravity: 0, opacity: .58, additive: true });
-    this.emit('flame', position, velocity, { spread: 1.15, life: .16, size: radius * 1.34,
-      growth: 3.05, gravity: 0, opacity: .61, additive: true });
+    this.emit('burner', position, velocity, 2.1, .26, radius * 1.48, 6.4, 0, .58, true);
+    this.emit('flame', position, velocity, 1.15, .16, radius * 1.34, 3.05, 0, .61, true);
   }
 
   update(dt, camera) {
-    this.particles = this.particles.filter((item) => {
+    camera.updateMatrixWorld();
+    const { active, sorted } = this;
+    sorted.length = 0;
+    const projection = camera.projectionMatrix.elements;
+    let live = 0;
+    for (const item of active) {
       item.age += dt;
-      if (item.age >= item.life) return false;
+      if (item.age >= item.life) {
+        this.free.push(item);
+        continue;
+      }
+      active[live++] = item;
       item.position.addScaledVector(item.velocity, dt);
       item.velocity.multiplyScalar(Math.exp(-dt * (item.type === 'smoke' ? .71 : .39)));
       item.velocity.y += item.gravity * dt;
-      return true;
-    });
-    for (const wave of this.waves) {
-      wave.age += dt;
-      wave.ring.scale.setScalar((2 + 83 * wave.age) * wave.strength);
-      wave.ring.material.opacity = Math.max(0, .31 - wave.age * .34);
-      wave.light.intensity = Math.max(0, wave.strength * 23700 * Math.exp(-10 * wave.age));
-      if (wave.age > 1) {
-        this.scene.remove(wave.ring, wave.light);
-        wave.ring.geometry.dispose();
-        wave.ring.material.dispose();
-        wave.light.dispose();
-      }
+      const projected = this.viewPoint.copy(item.position).applyMatrix4(camera.matrixWorldInverse);
+      item.depth = -projected.z;
+      if (item.depth < MIN_DISTANCE || item.depth > 1400) continue;
+      item.diameter = Math.min(15, item.depth * (item.seed < 0 ? .23 : .16), Math.max(.045, item.size + item.age * item.growth));
+      const pad = item.diameter * .72;
+      if (Math.abs(projected.x) > item.depth / projection[0] + pad
+          || Math.abs(projected.y) > item.depth / projection[5] + pad) continue;
+      const ratio = item.diameter / item.depth;
+      item.coverage = ratio * ratio * projection[0] * projection[5] * .25;
+      sorted.push(item);
     }
-    this.waves = this.waves.filter((wave) => wave.age <= 1);
-    const sorted = this.particles.filter((item) => !item.additive);
-    for (const item of sorted) item.distance = item.position.distanceToSquared(camera.position);
-    sorted.sort((a, b) => b.distance - a.distance);
-    this.draw(this.solid, sorted);
-    this.draw(this.glow, this.particles.filter((item) => item.additive));
-  }
-
-  draw(batch, items) {
-    const count = Math.min(items.length, batch.capacity);
-    const { center, plumeColor, plume } = batch.properties;
-    for (let i = 0; i < count; i++) {
-      const item = items[i];
-      const { position, type, age, life } = item;
+    active.length = live;
+    sorted.sort(backToFront);
+    const { geometry, properties: { center, plumeColor, plume } } = this.batch;
+    let smokeArea = 0, glowArea = 0;
+    for (let i = sorted.length - 1; i >= 0; i--) {
+      const item = sorted[i];
+      const glow = item.seed < 0;
+      const area = (glow ? glowArea : smokeArea) + item.coverage;
+      item.draw = area <= (glow ? GLOW_SCREEN_BUDGET : SMOKE_SCREEN_BUDGET) * this.coverageScale;
+      if (!item.draw) continue;
+      if (glow) glowArea = area;
+      else smokeArea = area;
+    }
+    let count = 0;
+    for (const item of sorted) {
+      if (!item.draw) continue;
+      const { position, type, seed, age, life, opacity, roll, spin, diameter } = item;
+      const i = count++;
       const rgb = palette[type];
+      const power = seed < 0 ? (type === 'spark' ? 2.7 : 3.8) : 1;
       center.setXYZ(i, position.x, position.y, position.z);
-      const power = item.additive ? 1.8 : 1;
       plumeColor.setXYZ(i, rgb.r * power, rgb.g * power, rgb.b * power);
-      plume.setXYZW(i, Math.max(.045, item.size + age * item.growth),
-        item.opacity * (1 - age / life) ** (item.additive ? 1.03 : .64), item.roll + age * item.spin, item.seed);
+      plume.setXYZW(i, diameter, opacity * (1 - age / life) ** (seed < 0 ? 1.03 : .70), roll + age * spin, seed);
     }
-    center.needsUpdate = plumeColor.needsUpdate = plume.needsUpdate = true;
-    batch.geometry.instanceCount = count;
+    for (const attribute of [center, plumeColor, plume]) {
+      if (!count) break;
+      attribute.clearUpdateRanges();
+      attribute.addUpdateRange(0, count * attribute.itemSize);
+      attribute.needsUpdate = true;
+    }
+    geometry.instanceCount = count;
+    this.emitted = this.impactBurst = 0;
   }
 }
