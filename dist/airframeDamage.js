@@ -1,4 +1,4 @@
-import { Euler, MathUtils, MeshStandardMaterial, Quaternion, Vector3 } from 'three';
+import { BufferGeometry, DoubleSide, Euler, Float32BufferAttribute, MathUtils, Matrix4, Mesh, MeshStandardMaterial, Quaternion, Vector3 } from 'three';
 import { ConvexGeometry } from 'three/addons/geometries/ConvexGeometry.js';
 import { RAPIER, orientation, vec } from './physics.js';
 import { ShardPool } from './shards.js';
@@ -26,25 +26,114 @@ export function recordSkin(node) {
   return pieces;
 }
 
+function endCaps(part, edge) {
+  let end = -Infinity;
+  const shells = [];
+  for (const { mesh, rest, transform } of part.skin) {
+    const index = mesh.geometry.index;
+    if (!index || !mesh.name.includes('pressure_shell')) continue;
+    const axial = new Float32Array(rest.count);
+    for (let i = 0; i < axial.length; i++) {
+      axial[i] = scratch.fromBufferAttribute(rest, i).applyMatrix4(transform).z * edge;
+      end = Math.max(end, axial[i]);
+    }
+    shells.push({ index, axial });
+  }
+  const caps = [];
+  for (const { index, axial } of shells) {
+    const faces = [];
+    const onCap = (i) => end - axial[index.getX(i)] < .004;
+    for (let i = 0; i < index.count; i += 3) {
+      if (onCap(i) && onCap(i + 1) && onCap(i + 2)) faces.push(i);
+    }
+    if (faces.length) caps.push({ index, faces });
+  }
+  return caps;
+}
+
+export function openSeam(tear) {
+  tear.mesh.visible = true;
+  for (const { index, faces } of tear.caps) {
+    for (const i of faces) {
+      const edge = index.getX(i);
+      index.setX(i + 1, edge);
+      index.setX(i + 2, edge);
+    }
+    index.needsUpdate = true;
+  }
+}
+
+export function tornSeam(part, edge, material) {
+  if (!part.hullPoints) return null;
+  const caps = endCaps(part, edge);
+  const hull = part.hullPoints;
+  let end = -Infinity;
+  for (let i = 2; i < hull.length; i += 3) end = Math.max(end, hull[i] * edge);
+  const low = new Vector3(Infinity, Infinity, 0);
+  const high = new Vector3(-Infinity, -Infinity, 0);
+  const reach = Math.max(.10, part.size.z * .065);
+  for (let i = 0; i < hull.length; i += 3) {
+    if (hull[i + 2] * edge < end - reach) continue;
+    scratch.fromArray(hull, i).setZ(0);
+    low.min(scratch);
+    high.max(scratch);
+  }
+  const center = low.clone().lerp(high, .5);
+  const radius = high.clone().sub(low).multiplyScalar(.5);
+  const vertices = [], colors = [], indices = [];
+  const count = 26;
+  for (let i = 0; i <= count; i++) {
+    const tooth = i % count;
+    const angle = tooth / count * Math.PI * 2;
+    const notch = Math.sin(tooth * 13.73) * .5 + .5;
+    const tip = .87 + notch * .17;
+    const z = (end + Math.max(.02, part.size.x * .008)) * edge;
+    const x = Math.cos(angle) * radius.x, y = Math.sin(angle) * radius.y;
+    vertices.push(center.x + x * tip, center.y + y * tip, z,
+      center.x + x * (.67 + notch * .11), center.y + y * (.67 + notch * .11), z + edge * notch * reach * .75);
+    colors.push(.38, .41, .41, .12, .14, .14);
+    if (i) {
+      const n = i * 2;
+      indices.push(n - 2, n - 1, n, n, n - 1, n + 1);
+    }
+  }
+  const geometry = new BufferGeometry();
+  geometry.setAttribute('position', new Float32BufferAttribute(vertices, 3));
+  geometry.setAttribute('color', new Float32BufferAttribute(colors, 3));
+  geometry.setIndex(indices);
+  geometry.computeVertexNormals();
+  const mesh = new Mesh(geometry, material);
+  mesh.visible = false;
+  part.node.add(mesh);
+  part.skin.push({ mesh, rest: geometry.attributes.position.clone(), transform: new Matrix4(), inverse: new Matrix4() });
+  return { mesh, caps };
+}
+
+export function seamMaterial() {
+  return new MeshStandardMaterial({ vertexColors: true, side: DoubleSide, metalness: .35, roughness: .5 });
+}
+
 function buckle(point, crush, alpha, min, extent, cant, collapse) {
   const projection = point.dot(alpha);
   const along = (projection - min) / extent;
   const falloff = smoothstep(along, .13, .99);
   side.copy(point).addScaledVector(alpha, -projection);
-  const folds = Math.sin(along * 26 + cant + side.x * .72 + side.y * .54);
-  const shorten = collapse ? along * .72 + falloff * .13 : falloff * .56;
+  const phase = along * (collapse ? 34 : 19) + cant + side.x * .58 + side.y * .46;
+  const fold = Math.sin(phase) * (.58 + .42 * Math.sin(phase * .49 + .8));
+  const shorten = collapse ? .42 * along + .27 * falloff : .49 * falloff;
   point.addScaledVector(alpha, -extent * shorten * crush);
-  point.addScaledVector(side, falloff * crush * (collapse ? .18 + folds * .55 : .13 + folds * .19));
+  point.addScaledVector(side, falloff * crush * (collapse ? -.08 + fold * .47 : -.12 + fold * .25));
   return point;
 }
 
-export function setBuckle(part, point, severity, collapse = false) {
+export function setBuckle(part, point, severity, { fold = false, normal } = {}) {
   if (severity <= 0 || !part.hullPoints) return;
   const body = part.physics.body;
-  if (!part.crushAxis || (!part.collapseCrush && (collapse || severity > part.largestFold))) {
-    const direction = point.clone().sub(vec(body.worldCom())).applyQuaternion(orientation(body).invert());
-    if (direction.lengthSq() < .01) direction.set(0, -.35, -1);
-    part.crushAxis = direction.normalize();
+  if (!part.crushAxis || (severity > part.largestFold * 1.18)) {
+    const direction = point.clone().sub(vec(body.worldCom())).normalize();
+    if (normal) direction.multiplyScalar(.42).addScaledVector(normal, -.58);
+    if (direction.lengthSq() < .01) direction.set(0, -.35, -1).applyQuaternion(orientation(body));
+    part.crushAxis = direction.applyQuaternion(orientation(body).invert()).normalize();
     let min = Infinity, max = -Infinity;
     for (let i = 0; i < part.hullPoints.length; i += 3) {
       const length = scratch.fromArray(part.hullPoints, i).dot(part.crushAxis);
@@ -55,13 +144,13 @@ export function setBuckle(part, point, severity, collapse = false) {
     part.crushLength = Math.max(.3, max - min);
     part.largestFold = severity;
   }
-  part.collapseCrush ||= collapse;
+  part.collapseCrush ||= fold;
   part.crushTarget = clamp(part.crushTarget + severity, 0, part.collapseCrush ? .98 : part.id === 'nose' ? .94 : .68);
 }
 
 export function advanceBuckle(part, dt) {
   if (!part.crushAxis || part.crush >= part.crushTarget - .001) return;
-  part.crush = Math.min(part.crushTarget, part.crush + dt * (part.collapseCrush ? 7.4 : 1.65 + part.crushTarget * 2.2));
+  part.crush = Math.min(part.crushTarget, part.crush + dt * (part.collapseCrush ? 6.2 : 2.25 + part.crushTarget * 2.2));
 }
 
 export function buckleCollider(part) {
@@ -74,7 +163,7 @@ export function buckleCollider(part) {
   if (replacement) {
     part.physics.collider.setShape(replacement.shape);
     part.physics.collider.setMass(part.physics.mass);
-    part.physics.collider.setRestitution(part.collapseCrush ? 0 : .07);
+    part.physics.collider.setRestitution(0);
   }
   part.colliderCrush = part.crush;
 }

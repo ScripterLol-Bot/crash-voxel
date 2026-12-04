@@ -82,6 +82,7 @@ export class FlightParticles {
     this.clock = new Map();
     this.direction = new Vector3();
     this.viewPoint = new Vector3();
+    this.tangent = new Vector3();
     this.seed = 10571;
     this.emitted = 0;
     this.impactBurst = 0;
@@ -115,6 +116,7 @@ export class FlightParticles {
     item.gravity = gravity;
     item.seed = (this.random() * .99 + .01) * (additive ? -1 : 1);
     this.active.push(item);
+    return item;
   }
 
   impact(position, strength, type) {
@@ -139,16 +141,25 @@ export class FlightParticles {
 
   majorImpact(position, strength, details) { this.onMajor(position.clone(), strength, details); }
 
-  crumble(position, normal, strength, first) {
-    this.audio.impact(strength, first ? 'break' : 'dust');
-    const direction = this.direction.copy(normal).multiplyScalar(first ? 7 : 4);
-    const count = Math.min(first ? 38 : 12, Math.max(0, this.burstLimit - this.impactBurst));
+  contactBurst(position, normal, velocity, strength, surface) {
+    const scrape = surface === 'scrape' || surface === 'ground-scrape';
+    const ground = surface === 'ground' || surface === 'ground-scrape';
+    this.audio.impact(strength, scrape ? 'scrape' : 'metal');
+    const room = this.burstLimit - this.impactBurst;
+    if (room <= 0) return;
+    const kick = this.tangent.copy(velocity).addScaledVector(normal, -velocity.dot(normal)).clampLength(0, 64);
+    const drift = this.direction.copy(kick).multiplyScalar(ground || scrape ? .32 : .17).addScaledVector(normal, 3 * strength);
+    const count = Math.min(room, Math.ceil((ground ? 25 : 16) * strength));
     this.impactBurst += count;
     for (let i = 0; i < count; i++) {
-      const grit = i % 5 === 0;
-      this.emit(grit ? 'spark' : 'dust', position, direction, (first ? 29 : 15) * strength,
-        grit ? .46 : 1.9 + strength * .6, grit ? .35 : 3.4 + strength * 1.6,
-        grit ? -.14 : 3.2, grit ? -14 : .3, grit ? .8 : .69, grit, true);
+      const spark = scrape ? !ground || i % 3 !== 0 : i % 4 === 0;
+      const mote = this.emit(spark ? 'spark' : 'dust', position, drift, strength * (spark ? 20 : 13),
+        spark ? .38 : .84 + strength * .4, spark ? .18 + strength * .17 : 1.2 + strength * 1.1,
+        spark ? -.09 : 2.1, spark ? -15 : .38, spark ? .92 : .51, spark, true);
+      if (!mote) break;
+      const outward = mote.velocity.dot(normal);
+      if (ground && !spark) mote.velocity.addScaledVector(normal, Math.abs(outward) * .28 - outward);
+      else if (outward < 0) mote.velocity.addScaledVector(normal, -outward);
     }
   }
 

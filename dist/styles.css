@@ -132,6 +132,7 @@ input[type="checkbox"],input[type="range"]{accent-color:var(--orange)}
 .flight-toolbar,.flight-readouts,.flight-alert,.structure,.configuration,.touch-controls,.attitude{z-index:1}
 .flight-alert{position:absolute;top:25%;left:50%;transform:translateX(-50%);background:#221919df;border:1px solid #ffb06e;border-radius:5px;padding:5px 14px;color:#ffbf94;font:700 21px var(--display);letter-spacing:.11em;white-space:nowrap}
 .report-status,.report-reopen{position:absolute;z-index:2;left:50%;bottom:max(25px,env(safe-area-inset-bottom));transform:translateX(-50%);white-space:nowrap;background:#111a24e8;border:1px solid #f5a46caa;border-radius:6px;color:#ffddbd;font:500 12px var(--mono);padding:9px 12px}
+.impact-view .flight-readouts{opacity:.65}
 .report-status{margin-bottom:43px;pointer-events:none}
 .report-reopen{display:flex;align-items:center;gap:7px}
 .report-reopen svg{width:15px;height:15px}

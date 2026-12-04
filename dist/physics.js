@@ -48,8 +48,9 @@ class Physics {
       .setTranslation(position.x, position.y, position.z).setRotation(rotation)
       .setLinvel(velocity.x, velocity.y, velocity.z).setLinearDamping(shard ? .21 : .009)
       .setAngularDamping(shard ? .54 : .11).setCcdEnabled(!shard).setEnabled(!shard));
-    shape.setMass(mass).setFriction(.64).setRestitution(.19)
+    shape.setMass(mass).setFriction(attached ? .48 : .64).setRestitution(attached ? .035 : .12)
       .setCollisionGroups(shard ? SHARD : attached ? ATTACHED : FREE);
+    if (attached) shape.setRestitutionCombineRule(RAPIER.CoefficientCombineRule.Min);
     if (!shard) shape.setActiveEvents(RAPIER.ActiveEvents.CONTACT_FORCE_EVENTS).setContactForceEventThreshold(9600);
     const collider = this.world.createCollider(shape, body);
     const object = { ...metadata, body, collider, mass };
@@ -98,12 +99,15 @@ class Physics {
     part.body.wakeUp();
   }
 
-  setCrushCollision(part) {
-    part.collider.setCollisionGroups(SHARD);
-    part.collider.setRestitution(0);
-    part.collider.setRestitutionCombineRule(RAPIER.CoefficientCombineRule.Min);
-    part.collider.setFriction(.89);
-    part.body.setAngularDamping(1.65);
+  yieldSeam(parent, child, parentAnchor, childAnchor, axis, travel) {
+    this.release(child);
+    const desc = RAPIER.JointData.prismatic(parentAnchor, childAnchor, axis);
+    const joint = this.world.createImpulseJoint(desc, parent.body, child.body, true);
+    joint.setContactsEnabled(false);
+    joint.setLimits(-travel, .025);
+    joint.configureMotorVelocity(0, 12);
+    child.joint = joint;
+    return joint;
   }
 
   remove(object) {
@@ -123,8 +127,9 @@ class Physics {
           || (a.part?.attached && b.part?.attached)) return;
       const impulse = event.totalForceMagnitude() * STEP;
       if (impulse < 80) return;
-      let point, normal, depth = Infinity;
+      let point, normal, normalImpulse = 0, depth = Infinity;
       this.world.contactPair(a.collider, b.collider, (manifold, flipped) => {
+        for (let i = 0; i < manifold.numContacts(); i++) normalImpulse += Math.max(0, manifold.contactImpulse(i));
         for (let i = 0; i < manifold.numSolverContacts(); i++) {
           const distance = manifold.solverContactDist(i);
           if (distance >= depth) continue;
@@ -134,7 +139,11 @@ class Physics {
           normal = vec(manifold.normal()).multiplyScalar(flipped ? -1 : 1);
         }
       });
-      contacts.push({ a, b, impulse, normal, point });
+      if (!normal) {
+        const direction = vec(event.maxForceDirection());
+        if (direction.lengthSq() > .5) normal = direction.normalize();
+      }
+      contacts.push({ a, b, impulse, normalImpulse: normalImpulse > 0 ? Math.min(impulse, normalImpulse) : undefined, normal, point });
     });
     for (const contact of contacts) onContact(contact);
   }

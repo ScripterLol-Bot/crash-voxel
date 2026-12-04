@@ -7,7 +7,7 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
-import { createPhysics, GRAVITY, orientation, STEP, vec } from './physics.js';
+import { createPhysics, GRAVITY, orientation, RAPIER, STEP, vec } from './physics.js';
 import { Aerodynamics } from './aerodynamics.js';
 import { loadAircraft } from './aircraft.js';
 import { Environment, spawnFor } from './destructibleWorld.js';
@@ -241,9 +241,17 @@ export async function startSimulation({ aircraft, map, options, context, returnT
     report.begin(details, sortie.craft);
     shake = Math.max(shake, strength);
     impactLocation = position;
-    impactCamera = position.clone().add(new T.Vector3(aircraft.length * 1.3, aircraft.length * .42, aircraft.length * .68));
-    if (options.autoCamera) {
-      automatic = 3.0;
+    const along = details.direction.clone().setY(0).normalize();
+    if (along.lengthSq() < .01) along.copy(FORWARD);
+    const side = new T.Vector3().crossVectors(along, UP);
+    if (side.dot(camera.position.clone().sub(position)) < 0) side.negate();
+    impactCamera = side.multiplyScalar(1.6).addScaledVector(along, -.48).addScaledVector(UP, .62);
+    if (Math.abs(details.normal.y) < .64) {
+      const behindWall = impactCamera.dot(details.normal);
+      if (behindWall < .25) impactCamera.addScaledVector(details.normal, .25 - behindWall);
+    }
+    if (options.autoCamera && strength >= .38) {
+      automatic = 2.4;
       setCamera(1);
     }
   }
@@ -296,6 +304,7 @@ export async function startSimulation({ aircraft, map, options, context, returnT
     control.orbiting = index === 3;
     get('camera-name').textContent = CAMERAS[index];
     flight.classList.toggle('cockpit', index === 2);
+    flight.classList.toggle('impact-view', index === 1 && !!impactLocation);
     get('attitude').hidden = index === 1 || index === 3;
     camera.fov = index === 2 ? 67 : index === 1 ? 47 : 59;
     camera.updateProjectionMatrix();
@@ -337,7 +346,7 @@ export async function startSimulation({ aircraft, map, options, context, returnT
     return object.mass ? into.copy(body.velocityAtPoint(point)) : into.set(0, 0, 0);
   }
 
-  function aircraftContact(source, other, impulse, point, normal) {
+  function aircraftContact(source, other, impulse, normalImpulse, point, normal) {
     const { craft, environment } = sortie;
     const contact = point ?? vec(source.body.worldCom());
     if (!point && other.type === 'terrain') contact.y = Math.max(environment.height(contact.x, contact.z), contact.y - aircraft.radius * .7);
@@ -347,15 +356,15 @@ export async function startSimulation({ aircraft, map, options, context, returnT
     if (map.id === 'basin' && isBasinRunwayContact(contact)) ground = 'Basin runway';
     const surface = other.surface ?? (other.type === 'terrain' ? ground : other.section ? 'Structure' : 'Debris');
     craft.hit(source.part, impulse, contact, t, false, {
-      surface, velocity: source.part.entryVelocity, relative: contactVelocity, normal,
+      surface, velocity: source.part.entryVelocity, relative: contactVelocity, normal, normalImpulse,
       solid: other.type === 'terrain' || !!other.section, structure: !!other.section,
     });
   }
 
-  function onContact({ a, b, impulse, point, normal }) {
+  function onContact({ a, b, impulse, normalImpulse, point, normal }) {
     const { damage } = sortie.environment;
-    if (a.part) aircraftContact(a, b, impulse, point, normal?.clone().negate());
-    if (b.part) aircraftContact(b, a, impulse, point, normal);
+    if (a.part) aircraftContact(a, b, impulse, normalImpulse, point, normal?.clone().negate());
+    if (b.part) aircraftContact(b, a, impulse, normalImpulse, point, normal);
     if (a.section && b.mass) damage.hit(a.section, a.cell, b, impulse, b.part?.entryVelocity ?? vec(b.body.linvel()), point);
     if (b.section && a.mass) damage.hit(b.section, b.cell, a, impulse, a.part?.entryVelocity ?? vec(a.body.linvel()), point);
   }
@@ -429,8 +438,21 @@ export async function startSimulation({ aircraft, map, options, context, returnT
         Math.cos(yaw) * Math.cos(pitch) * radius).add(position);
     } else if (cameraMode === 1) {
       if (impactCamera && impactLocation.distanceToSquared(position) < (length * 15) ** 2) {
-        desired.copy(impactCamera);
-        nextAim.lerp(impactLocation, .32);
+        const offset = position.distanceTo(impactLocation);
+        const frameScale = (length + Math.min(offset, length * 4) * .47) * Math.max(1, .85 / camera.aspect);
+        nextAim.lerp(impactLocation, .45);
+        nextAim.y = Math.max(nextAim.y, environment.height(nextAim.x, nextAim.z) + .95, environment.water ? .9 : -10000);
+        desired.copy(nextAim).addScaledVector(impactCamera, frameScale);
+        const view = desired.clone().sub(nextAim);
+        const reach = view.length();
+        const direction = view.divideScalar(reach);
+        const ray = new RAPIER.Ray(nextAim, direction);
+        const cover = sortie.physics.world.castRay(ray, reach, false, undefined, undefined, undefined, undefined,
+          (collider) => {
+            const object = sortie.physics.objects.get(collider.handle);
+            return object?.type === 'section' || object?.type === 'terrain';
+          });
+        if (cover && cover.timeOfImpact > 1.8) desired.copy(nextAim).addScaledVector(direction, cover.timeOfImpact - .8);
       } else {
         const angle = t * .29 + .7;
         desired.set(Math.sin(angle) * length * 1.85, length * .44, Math.cos(angle) * length * 1.85).add(position);
@@ -446,7 +468,8 @@ export async function startSimulation({ aircraft, map, options, context, returnT
       nextAim.addScaledVector(forward, length * .26);
     }
     desired.y = Math.max(desired.y, environment.height(desired.x, desired.z) + 2.2, environment.water ? .9 : -10000);
-    const turbulence = clamp(Math.abs(load - 1) * .020, 0, .12) + shake * .72;
+    const impactView = cameraMode === 1 && impactCamera;
+    const turbulence = impactView ? shake * .14 : clamp(Math.abs(load - 1) * .020, 0, .12) + shake * .46;
     if (turbulence > .012) {
       desired.x += Math.sin(lastFrame * .051) * turbulence * 2.8;
       desired.y += Math.cos(lastFrame * .061) * turbulence * 2.1;
@@ -491,7 +514,8 @@ export async function startSimulation({ aircraft, map, options, context, returnT
     const terrainWarning = position.y + Math.min(0, velocity.y * 3.2) < Math.max(terrain, anticipated) + 38
       && velocity.length() > 26 && craft.contactCount === 0 && (velocity.y < -4 || anticipated > terrain + 22);
     const warning = terrainWarning ? 'PULL UP' : aero.stall && craft.contactCount === 0 ? 'STALL' : '';
-    setAlert(building && t > 0 ? 'RESETTING FLIGHT' : paused ? 'PAUSED' : craft.wrecked ? 'AIRFRAME LOST · R TO RESTART' : warning);
+    const wreck = cameraMode === 1 && impactLocation ? '' : 'AIRFRAME LOST · R TO RESTART';
+    setAlert(building && t > 0 ? 'RESETTING FLIGHT' : paused ? 'PAUSED' : craft.wrecked ? wreck : warning);
     if (!paused && !craft.wrecked) audio.warning(warning);
     get('airspeed').textContent = Math.round(t ? aero.indicated : aircraft.trimSpeed * 1.94);
     get('altitude').textContent = Math.round(position.y * 3.28084).toLocaleString('en-US');
@@ -502,7 +526,7 @@ export async function startSimulation({ aircraft, map, options, context, returnT
     for (const part of craft.parts) {
       const partHealth = part.attached ? part.health : 0;
       integrity += partHealth * part.mass;
-      part.readout.value.textContent = part.attached ? String(Math.round(partHealth * 100)) : 'OFF';
+      part.readout.value.textContent = part.attached ? part.yield ? 'BENT' : String(Math.round(partHealth * 100)) : 'OFF';
       part.readout.meter.value = Math.round(partHealth * 100);
     }
     get('integrity-value').textContent = Math.round(integrity / aircraft.mass * 100) + '%';

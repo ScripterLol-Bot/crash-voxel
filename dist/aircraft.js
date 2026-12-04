@@ -2,8 +2,9 @@ import {
   Box3, Color, DataTexture, LinearFilter, MathUtils, RGBAFormat, RepeatWrapping, Vector3,
 } from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { resolveCrashLoad, transmitCrashLoad } from './crashLoads.js';
 import { GRAVITY, RAPIER, orientation, vec } from './physics.js';
-import { CRUMPLED_THRESHOLD, AirframeDebris, advanceBuckle, buckleCollider, drawBuckle, recordSkin, setBuckle } from './airframeDamage.js';
+import { CRUMPLED_THRESHOLD, AirframeDebris, advanceBuckle, buckleCollider, drawBuckle, openSeam, recordSkin, seamMaterial, setBuckle, tornSeam } from './airframeDamage.js';
 
 const { clamp, damp } = MathUtils;
 const FORWARD = new Vector3(0, 0, -1);
@@ -133,6 +134,8 @@ export async function loadAircraft({ scene, physics, spec, spawn, prepareMateria
   }
   aircraft.root = aircraft.byId.get('center');
   if (!aircraft.root) throw new Error('Aircraft is missing its center fuselage.');
+  const tornMetal = seamMaterial();
+  prepareMaterial(tornMetal);
   for (const part of aircraft.parts) {
     if (part === aircraft.root) continue;
     const [role, subtype, side] = part.id.split('_');
@@ -152,7 +155,14 @@ export async function loadAircraft({ scene, physics, spec, spawn, prepareMateria
     parent.children.push(part);
     const arm = parent.offset.clone().sub(part.offset);
     part.jointAnchor = arm.clone().clamp(part.size.clone().multiplyScalar(-.34), part.size.clone().multiplyScalar(.34));
-    part.physics.joint = physics.weld(parent.physics, part.physics, part.jointAnchor.clone().sub(arm), part.jointAnchor);
+    part.parentAnchor = part.jointAnchor.clone().sub(arm);
+    part.physics.joint = physics.weld(parent.physics, part.physics, part.parentAnchor, part.jointAnchor);
+    if (part.role === 'body' && parent.role === 'body') {
+      part.seamAxis = new Vector3(0, 0, Math.sign(part.offset.z - parent.offset.z));
+      part.seamTravel = Math.min(part.size.z, parent.size.z) * .24;
+      const edge = part.seamAxis.z;
+      part.tear = [tornSeam(part, -edge, tornMetal), tornSeam(parent, edge, tornMetal)].filter(Boolean);
+    }
     if (part.role === 'gear') {
       // Sensor colliders retain the mass on retracted, welded gear.
       part.physics.collider.setSensor(true);
@@ -176,8 +186,7 @@ class Aircraft {
     this.firstImpact = false;
     this.contactCount = 0;
     this.debris = new AirframeDebris(scene, physics, prepareMaterial);
-    this.stressWaves = [];
-    this.buckleCursor = 0;
+    this.buckleCursor = this.colliderCursor = this.nextHullUpdate = 0;
   }
 
   control(action) {
@@ -256,164 +265,129 @@ class Aircraft {
 
   detach(part, failure, time) {
     if (part === this.root || !part.physics.joint?.isValid()) return;
-    const body = part.physics.body;
-    const anchor = part.jointAnchor.clone().applyQuaternion(orientation(body)).add(vec(body.translation()));
     this.physics.release(part.physics);
-    if (failure) {
-      const parent = part.parent.physics.body;
-      const direction = anchor.clone().sub(vec(parent.worldCom())).normalize();
-      // The solver has applied the collision impulse. Release a small, paired impulse at the torn joint.
-      const speed = Math.min(3.8, failure.speed * .035);
-      const recoil = direction.multiplyScalar(speed * Math.min(part.physics.mass, part.parent.physics.mass) * failure.severity);
-      body.applyImpulseAtPoint(recoil, anchor, true);
-      parent.applyImpulseAtPoint(recoil.negate(), anchor, true);
-      this.effects.impact(anchor, Math.min(1.2, .22 + speed * failure.severity * .23), failure.water ? 'water' : 'break');
-    }
     const disown = (item) => {
+      if (!item.attached) return;
       item.attached = false;
-      if (item.dissipateUntil === undefined) this.physics.setFreeCollision(item.physics);
-      else this.physics.setCrushCollision(item.physics);
-      if (item.role === 'gear') {
-        item.physics.collider.setSensor(false);
-      }
+      this.physics.setFreeCollision(item.physics);
+      if (item.role === 'gear') item.physics.collider.setSensor(false);
       for (const child of item.children) disown(child);
     };
     disown(part);
+    if (failure) {
+      const body = part.physics.body;
+      const anchor = part.jointAnchor.clone().applyQuaternion(orientation(body)).add(vec(body.translation()));
+      if (!failure.water) this.effects.impact(anchor, clamp(.28 + failure.shock / 75, .28, 1.25), 'break');
+      part.tear?.forEach(openSeam);
+    }
     if (time !== undefined) this.onEvent?.({ type: 'separation', section: part.name, time });
-  }
-
-  startCollapse(part, point, normal, inward, time) {
-    this.collapse = { position: point.clone(), normal: normal.clone(), speed: inward, time, flashed: false };
-    this.wrecked = true;
-    this.stressWaves.length = 0;
-    this.onEvent?.({ type: 'collapse', time });
-    this.effects.crumble(point, normal, Math.min(1.45, inward / 69), true);
-    for (const item of this.parts) {
-      if (!item.attached) continue;
-      const travel = clamp((item.offset.z - part.offset.z) / this.spec.length, 0, 1);
-      item.crushAt = time + .018 + travel * .41;
-      item.dissipateUntil = time + .16;
-      this.physics.setCrushCollision(item.physics);
-      // The contact solver has already applied the impact impulse. Lose the spring-back
-      // from the old, stiff joints while the crush front travels toward the tail.
-      const velocity = vec(item.physics.body.linvel());
-      const outward = velocity.dot(normal);
-      velocity.multiplyScalar(.35).addScaledVector(normal, clamp(outward, -18 - 28 * travel, 0) - outward * .35);
-      item.physics.body.setLinvel(velocity, true);
-      item.physics.body.setAngvel(vec(item.physics.body.angvel()).clampLength(0, 3.1).multiplyScalar(.57), true);
-    }
-  }
-
-  advanceCollapse(part, time) {
-    const { position, normal, speed } = this.collapse;
-    const { body } = part.physics;
-    if (part.crushAt !== undefined && time >= part.crushAt) {
-      part.crushAt = undefined;
-      part.releaseAt = part.failure = undefined;
-      part.dissipateUntil = time + .95;
-      part.health = 0;
-      const point = vec(body.worldCom()).addScaledVector(normal, -Math.max(.55, part.size.y * .6));
-      point.addScaledVector(normal, Math.max(0, normal.dot(position) + .32 - normal.dot(point)));
-      setBuckle(part, point, .98, true);
-      this.detach(part, undefined, time);
-      this.physics.setCrushCollision(part.physics);
-      if (part.role === 'body' || part.role === 'wing') {
-        this.debris.shed(part, point, 1, time, false, true);
-        this.effects.crumble(point, normal, Math.min(1.15, speed / 85), false);
-      }
-      if (part.fuel > .08) this.ignite(part, point, Math.min(1.3, speed * .012), time, !this.collapse.flashed);
-    }
-    const crumpledFuselage = part.collapseCrush && part.role === 'body' && time - this.collapse.time < 4;
-    if (time <= part.dissipateUntil || crumpledFuselage) {
-      const velocity = vec(body.linvel());
-      const rebound = velocity.dot(normal);
-      if (rebound <= 0) return;
-      // Keep the solver's slow correction when the new, folded collider intersects the surface.
-      const clearance = vec(body.worldCom()).sub(position).dot(normal);
-      const correction = clamp(.32 - clearance, 0, 2);
-      if (rebound > correction) body.setLinvel(velocity.addScaledVector(normal, correction - rebound), false);
-    }
   }
 
   hit(part, impulse, position, time, water, contact = {}) {
     const relative = contact.relative ?? contact.velocity ?? vec(part.physics.body.linvel());
-    const speed = relative.length();
-    const normal = contact.normal;
-    const inward = normal ? Math.max(0, -relative.dot(normal)) : speed;
-    const incidence = speed > .01 ? clamp(inward / speed, 0, 1) : 0;
-    const baseShock = impulse / (part.physics.mass + this.spec.mass * .014);
-    if (!Number.isFinite(baseShock) || time - part.impactAt < .069) return;
-    const tangential = speed * Math.sqrt(1 - incidence ** 2);
-    if (!water && tangential > 6 && baseShock > .38 && (baseShock < 2.2 || incidence < .34)) {
-      this.effects.impact(position, clamp(baseShock * tangential * .005, .10, .75), 'scrape');
-      part.impactAt = time;
-    }
-    if (baseShock < 2.2) return;
-    const attached = part.attached;
-    part.impactAt = time;
-    const snag = contact.structure && (part.role === 'wing' || part.role === 'engine')
-      ? Math.min(.34, tangential * .005) : 0;
-    const shock = baseShock * (.66 + .34 * incidence + snag);
-    const strength = this.spec.durability * fracture[part.role];
-    const damage = Math.min(2.4, Math.pow(shock / 18.8, 1.28) / strength * (water ? .78 : 1));
-    const force = normal ?? relative.clone().normalize().negate();
-    const forward = this.entryForward ?? FORWARD.clone().applyQuaternion(orientation(this.root.physics.body));
-    const details = { type: 'contact', time, impulse, inward,
-      section: part.name, surface: water ? 'Water' : contact.surface ?? 'Ground',
-      speed: (contact.velocity ?? relative).length(), pitch: Math.asin(clamp(forward.y, -1, 1)) * 180 / Math.PI,
-    };
-    if (attached && shock >= (part.role === 'gear' ? 13 : 8.2) && !this.firstImpact) {
-      this.firstImpact = true;
-      this.effects.majorImpact(position, Math.min(1.4, shock / 25), details);
-    }
-    if (shock >= 4) this.onEvent?.(details);
-    if (!this.collapse && attached && contact.solid && normal && forward.y < -.48 && part.role !== 'gear'
-        && inward >= 36 * this.spec.durability && shock >= 11 && -forward.dot(normal) >= .57) {
-      this.startCollapse(part, position, normal, inward, time);
+    const normal = contact.normal ?? relative.clone().normalize().negate();
+    const { speed, normalSpeed, slideSpeed, shock } = resolveCrashLoad(part, this.spec.mass,
+      impulse, contact.normalImpulse, relative, normal, water);
+    if (!Number.isFinite(shock) || time < part.impactAt + .05) return;
+    if (shock < 4.2) {
+      if (!water && slideSpeed > 9 && impulse > part.physics.mass * .18 && time > (part.scrapeAt ?? -10) + .13) {
+        part.scrapeAt = time;
+        this.effects.contactBurst(position, normal, relative, clamp(slideSpeed / 85, .18, .85),
+          contact.solid && !contact.structure ? 'ground-scrape' : 'scrape');
+      }
       return;
     }
-    if (this.collapse && part.dissipateUntil !== undefined) return;
-    this.damagePart(part, damage, position, time, water, shock, speed);
-    this.loadJoint(part, shock * .037, position, force, speed, time, water);
-    if (!water) this.effects.impact(position, Math.min(1.55, shock / 19), 'metal');
-    if (attached && damage > .40 && part.role !== 'gear') {
-      const visited = new Set([part]);
-      let frontier = [part];
-      for (const [hop, fraction] of [[1, .55], [2, .33], [3, .17]]) {
-        const next = [];
-        for (const item of frontier) {
-          for (const neighbor of [item.parent, ...item.children]) {
-            if (!neighbor?.attached || visited.has(neighbor)) continue;
-            visited.add(neighbor);
-            next.push(neighbor);
-            this.stressWaves.push({ part: neighbor, score: damage * fraction, load: shock * .037 * fraction,
-              time: time + hop * .065, water, point: position, force, speed });
-          }
-        }
-        frontier = next;
-      }
+    part.impactAt = time;
+    const details = { type: 'contact', time, impulse, inward: normalSpeed,
+      section: part.name, surface: water ? 'Water' : contact.surface ?? 'Ground',
+      speed: (contact.velocity ?? relative).length(), pitch: Math.asin(clamp(this.entryForward?.y ?? 0, -1, 1)) * 180 / Math.PI,
+      direction: relative.clone(), normal: normal.clone(), water,
+    };
+    if (part.attached && shock >= (part.role === 'gear' ? 11 : 8) && !this.firstImpact) {
+      this.firstImpact = true;
+      this.effects.majorImpact(position, Math.min(1.25, shock / 32), details);
     }
+    if (shock >= 7) this.onEvent?.(details);
+    if (!water) this.effects.contactBurst(position, normal, relative, clamp(shock / 37, .15, 1.32),
+      contact.structure ? 'structure' : contact.solid ? 'ground' : 'metal');
+    if (!water && contact.solid && part.role !== 'gear' && normalSpeed > 24 && shock > 22) {
+      this.absorbRebound(part, normal, normalSpeed, time);
+    }
+    const hit = { point: position, normal, speed, shock, due: time, water, direct: true };
+    this.absorbLoad(part, hit, time);
+    if (shock >= 15) transmitCrashLoad(part, hit, this.spec.length);
   }
 
-  loadJoint(part, load, point, normal, speed, time, water) {
-    if (!part.physics.joint?.isValid()) return;
+  absorbRebound(part, normal, normalSpeed, time) {
+    if (time < (this.reboundAt ?? -10) + .065) return;
+    const assembly = part.attached ? this.parts : [part];
+    let momentum = 0, mass = 0;
+    for (const item of assembly) {
+      if (part.attached && !item.attached) continue;
+      const weight = item.physics.mass;
+      momentum += weight * vec(item.physics.body.linvel()).dot(normal);
+      mass += weight;
+    }
+    // Remove only the bulk speed leaving the contact. Sliding, rotation and relative
+    // motion across the seams remain with the solver.
+    const rebound = momentum / mass - normalSpeed * .032;
+    if (rebound <= 0) return;
+    for (const item of assembly) {
+      if (part.attached && !item.attached) continue;
+      item.physics.body.applyImpulse(normal.clone().multiplyScalar(-rebound * item.physics.mass), true);
+    }
+    this.reboundAt = time;
+  }
+
+  absorbLoad(part, hit, time) {
+    const { point, normal, shock, speed, water, direct } = hit;
+    const strength = fracture[part.role] * this.spec.durability;
+    const damage = Math.min(1.12, .47 * (shock / (29 * strength)) ** 1.25);
     const body = part.physics.body;
-    const anchor = part.jointAnchor.clone().applyQuaternion(orientation(body)).add(vec(body.translation()));
-    const lever = point.clone().sub(anchor);
-    const bend = Math.min(1.4, lever.cross(normal).length() / Math.max(1, part.size.length() * .55));
-    const threshold = this.spec.durability * (jointStrength[part.id] ?? jointStrength[part.role] ?? .82);
-    part.jointLoad += load * (.58 + bend * .79) / threshold;
-    if (part.jointLoad >= 1 || part.health < .23) {
-      const severity = clamp(part.jointLoad, .3, 1);
-      if (!part.failure || severity > part.failure.severity) part.failure = { speed, severity, water };
-      part.releaseAt ??= time + (part.role === 'body' ? .14 : .074);
+    const center = vec(body.worldCom());
+    const crease = direct ? point : center.clone().addScaledVector(normal, -Math.max(.55, part.size.z * .28));
+    this.damagePart(part, damage, crease, time, water, shock, speed, normal);
+    if (!part.physics.joint?.isValid()) return;
+    const rotation = orientation(body);
+    const anchor = part.jointAnchor.clone().applyQuaternion(rotation).add(vec(body.translation()));
+    const moment = clamp(point.clone().sub(anchor).cross(normal).length() / Math.max(.6, part.size.length() * .52), 0, 1);
+    const axial = part.seamAxis ? Math.abs(part.seamAxis.clone().applyQuaternion(rotation).dot(normal)) : 0;
+    const strengthAtJoint = (jointStrength[part.id] ?? jointStrength[part.role] ?? .82) * this.spec.durability;
+    part.jointLoad += (shock / 33) * (.55 + .43 * moment + .21 * axial) / strengthAtJoint;
+    if (!part.yield && !water && axial > .64 && part.jointLoad > .78 && part.seamTravel > .12) {
+      const joint = this.physics.yieldSeam(part.parent.physics, part.physics, part.parentAnchor,
+        part.jointAnchor, part.seamAxis, part.seamTravel);
+      part.yield = { joint, max: .025, since: time };
+      this.onEvent?.({ type: 'yield', section: part.name, time });
+    }
+    if (part.jointLoad > 1.20 || part.health < .23) {
+      if (!part.failure || shock > part.failure.shock) part.failure = hit;
+      part.releaseAt ??= time + (part.yield ? .17 : .035);
     }
   }
 
-  damagePart(part, damage, point, time, water, shock, speed) {
+  advanceSeam(part, time) {
+    if (!part.yield?.joint.isValid()) return;
+    const parent = part.parent.physics.body;
+    const body = part.physics.body;
+    const q = orientation(parent);
+    const a = part.parentAnchor.clone().applyQuaternion(q).add(vec(parent.translation()));
+    const b = part.jointAnchor.clone().applyQuaternion(orientation(body)).add(vec(body.translation()));
+    const travel = b.sub(a).dot(part.seamAxis.clone().applyQuaternion(q));
+    const limit = clamp(travel + .025, -part.seamTravel + .005, part.yield.max);
+    if (limit < part.yield.max - .018) {
+      part.yield.max = limit;
+      part.yield.joint.setLimits(-part.seamTravel, limit);
+    }
+    if (part.failure && time - part.yield.since > .028 && travel < -part.seamTravel * .78) part.releaseAt = time;
+  }
+
+  damagePart(part, damage, point, time, water, shock, speed, normal) {
     part.health = clamp(part.health - damage, 0, 1);
-    if (part.role !== 'gear') setBuckle(part, point, damage * (part.id === 'nose' ? .58 : .41));
-    if (damage >= .31 && part.sheds < 2 && part.role !== 'gear') {
+    if (part.role !== 'gear') setBuckle(part, point, damage * (part.id === 'nose' ? 1.05 : .83), {
+      fold: part.role === 'body' && damage > .36, normal,
+    });
+    if (damage >= .25 && part.sheds < 2 && part.role !== 'gear') {
       this.debris.shed(part, point, clamp(damage, 0, 1), time, water);
       part.sheds++;
     }
@@ -429,29 +403,19 @@ class Aircraft {
     part.burning = true;
     if (flash && !part.flashed) {
       part.flashed = true;
-      if (this.collapse) this.collapse.flashed = true;
       this.effects.blast(point, strength);
     }
   }
 
   structure(dt, load, time, environment) {
-    let pending = 0;
-    for (const wave of this.stressWaves) {
-      if (wave.time > time) {
-        this.stressWaves[pending++] = wave;
-        continue;
-      }
-      if (wave.part.attached) {
-        const location = vec(wave.part.physics.body.worldCom()).lerp(wave.point, .22);
-        const localShock = wave.load / .037;
-        this.damagePart(wave.part, wave.score, location, time, wave.water, localShock, wave.speed);
-        this.loadJoint(wave.part, wave.load, wave.point, wave.force, wave.speed, time, wave.water);
-      }
-    }
-    this.stressWaves.length = pending;
     for (const part of this.parts) {
       if (part.retired) continue;
-      if (this.collapse) this.advanceCollapse(part, time);
+      if (part.crashLoad && time >= part.crashLoad.due) {
+        const hit = part.crashLoad;
+        part.crashLoad = undefined;
+        this.absorbLoad(part, hit, time);
+      }
+      this.advanceSeam(part, time);
       const previousCrush = part.crush;
       advanceBuckle(part, dt);
       if (previousCrush < CRUMPLED_THRESHOLD && part.crush >= CRUMPLED_THRESHOLD) this.onEvent?.({ type: 'crushed', section: part.name, time });
@@ -469,7 +433,7 @@ class Aircraft {
         if (part.stress > .22) {
           part.health = clamp(part.health - part.stress * dt * .64, 0, 1);
           if (part.stress > .68) setBuckle(part, vec(part.physics.body.translation()).add(new Vector3(0, -part.size.y, 0)), dt * .38);
-          if (part.health < .24) this.detach(part, undefined, time);
+          if (part.health < .24) this.detach(part, { shock: part.stress * 10, water: false }, time);
         }
       }
       if (part.burning) {
@@ -488,6 +452,17 @@ class Aircraft {
         this.effects.leak(vec(part.physics.body.translation()), vec(part.physics.body.linvel()), this.spec.radius);
       }
     }
+    if (time < this.nextHullUpdate) return;
+    // Update one collision hull every three fixed physics steps. Rendering cadence
+    // can delay the mesh redraw without changing the physical contact shape.
+    for (let i = 0; i < this.parts.length; i++) {
+      const part = this.parts[this.colliderCursor];
+      this.colliderCursor = (this.colliderCursor + 1) % this.parts.length;
+      if (part.retired || part.crush - part.colliderCrush < .17) continue;
+      buckleCollider(part);
+      this.nextHullUpdate = time + dt * 2.9;
+      break;
+    }
   }
 
   retireSmallDebris(time, cameraPosition) {
@@ -504,15 +479,11 @@ class Aircraft {
 
   sync(dt, cockpit, rpm) {
     if (dt > 0) {
-      let hulls = 1, meshes = 2;
-      for (let i = 0; i < this.parts.length && (hulls || meshes); i++) {
+      let meshes = 2;
+      for (let i = 0; i < this.parts.length && meshes; i++) {
         const part = this.parts[this.buckleCursor];
         this.buckleCursor = (this.buckleCursor + 1) % this.parts.length;
-        if (hulls && part.crush - part.colliderCrush >= .17) {
-          buckleCollider(part);
-          hulls--;
-        }
-        if (meshes && part.crush - part.drawnCrush >= .016) {
+        if (!part.retired && part.crush - part.drawnCrush >= .016) {
           drawBuckle(part);
           meshes--;
         }

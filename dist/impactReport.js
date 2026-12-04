@@ -22,7 +22,7 @@ export function reportSnapshot(craft) {
 
 function describe(event) {
   if (event.type === 'contact') return event.surface + ' · ' + event.section + ' · ' + impulse(event.impulse);
-  if (event.type === 'collapse') return 'Progressive airframe collapse';
+  if (event.type === 'yield') return event.section + ' joint began to compress';
   if (event.type === 'fire') return event.section + ' caught fire';
   if (event.type === 'separation') return event.section + ' separated';
   return event.section + ' crumpled';
@@ -61,7 +61,7 @@ export class ImpactReport {
     this.deceleration.fill(0);
     this.nextDraw = 0;
     this.lastContact = -Infinity;
-    this.status.textContent = 'Recording impact…';
+    this.status.textContent = details.section + ' · ' + details.surface;
     this.status.hidden = this.reopen.hidden = false;
   }
 
@@ -95,8 +95,8 @@ export class ImpactReport {
     this.elapsed = Math.max(0, time - this.first.time);
     if (this.elapsed >= RECORD_SECONDS) {
       this.snapshot = { ...reportSnapshot(this.craft), ...this.occupants.outcome() };
-      this.status.hidden = true;
-      this.show();
+      this.status.textContent = 'Impact analysis ready';
+      if (this.dialog.open) this.render();
     } else if (this.dialog.open && time >= this.nextDraw) {
       this.nextDraw = time + .2;
       this.render();
