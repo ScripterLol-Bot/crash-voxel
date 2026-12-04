@@ -143,6 +143,7 @@ const waterShader = {
     }`,
   fragmentShader: `
     uniform float time; uniform vec3 sun; uniform vec3 tint; uniform vec3 haze;
+    uniform vec4 craterCut; uniform vec4 craterDirection;
     varying vec3 surfacePoint;
     float waveHash(vec2 p){return fract(sin(dot(p,vec2(41.5,207.3)))*32421.751);}
     float noise(vec2 p){
@@ -151,6 +152,12 @@ const waterShader = {
     }
     void main(){
       vec3 p=surfacePoint;
+      if (craterCut.z > 0. && craterCut.w > 2.) {
+        vec2 d = (p.xz - craterCut.xy) / craterCut.z;
+        vec2 axis = craterDirection.xy;
+        vec2 local = vec2(dot(d, axis) / craterDirection.z, dot(d, vec2(-axis.y, axis.x)));
+        if (dot(local, local) < 1.) discard;
+      }
       #ifdef LOW_QUALITY
       vec3 eye=normalize(cameraPosition-p);
       float fresnel=1.-max(0.,eye.y);
@@ -299,6 +306,7 @@ export class Environment {
     const material = new ShaderMaterial(waterShader);
     if (this.lowQuality) material.defines = { LOW_QUALITY: 1 };
     material.uniforms = { time: { value: 0 }, sun: { value: this.sun.clone() },
+      craterCut: this.crater.cut, craterDirection: this.crater.direction,
       tint: { value: new Color(this.map === 'city' ? '#2f5466' : '#2f7186') },
       haze: { value: this.scene.fog?.color.clone() ?? new Color('#b7c8cf') } };
     const water = new Mesh(geometry, material);

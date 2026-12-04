@@ -3,13 +3,15 @@ import { Quaternion, Vector3 } from 'three';
 
 export const STEP = 1 / 120;
 export const GRAVITY = 9.80665;
-const ATTACHED = 0x00010016;
-const FREE = 0x00040017;
-const SHARD = 0x00080012;
+const ATTACHED = 0x00010056;
+const FREE = 0x00040057;
+const SHARD = 0x00080052;
 const WORLD = 0x0002000D;
+const TOWER = 0x0040000D;
+const TOWER_FILTER = 0x0040;
 const TERRAIN = 0x0010000D;
 const CRATER = 0x0020000D;
-const SCENERY_DEBRIS = 0x00040013;
+const SCENERY_DEBRIS = 0x00040053;
 const BREACH_DEBRIS = SHARD;
 const GROUND_FILTER = 0x0030;
 const ROTATION = { x: 0, y: 0, z: 0, w: 1 };
@@ -102,10 +104,24 @@ class Physics {
     if (groups !== next) collider.setCollisionGroups(next);
   }
 
+  sweepTower(object, enabled) {
+    const collider = object.collider;
+    const groups = collider.collisionGroups();
+    const next = enabled ? groups & ~TOWER_FILTER : groups | TOWER_FILTER;
+    if (groups !== next) collider.setCollisionGroups(next);
+  }
+
+  setTowerSurface(object) {
+    object.collider.setCollisionGroups(TOWER);
+    object.collider.setRestitution(0);
+    object.collider.setRestitutionCombineRule(RAPIER.CoefficientCombineRule.Min);
+  }
+
   setFreeCollision(part) {
     const role = part.part.role;
     const small = role === 'gear' || role === 'seat' || role === 'canopy';
     part.collider.setCollisionGroups(small ? SHARD : FREE);
+    if (part.part.towerSweep) this.sweepTower(part, true);
     if (part.part.groundEntry) this.useCrater(part, true);
     if (small) part.body.enableCcd(false);
     part.collider.setFriction(role === 'engine' ? .84 : role === 'wing' ? .75 : role === 'gear' ? .91 : .53);

@@ -253,6 +253,10 @@ export class FlightParticles {
       this.emit(ember ? 'embers' : 'metal', position, drift, 32 * strength, ember ? .83 : 1.36,
         ember ? .40 : .64, -.22, -9.5, .93, ember, true);
     }
+    const dustVelocity = drift.multiplyScalar(.48).addScaledVector(normal, ground ? 8 : 2);
+    for (let i = 0; i < 3; i++) {
+      this.emit('dust', position, dustVelocity, 7.5, 1.8 + strength * .46, 2.2 * strength, 4.2, .45, .65, false, true);
+    }
   }
 
   waterEntry(position, velocity, strength) {

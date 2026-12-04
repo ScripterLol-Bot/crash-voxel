@@ -3,7 +3,7 @@ import { orientation, RAPIER, STEP, vec } from './physics.js';
 
 const { clamp } = MathUtils;
 const MIN_SPEED = 23;
-const HORIZON = STEP * 1.35;
+const HORIZON = STEP * 2.6;
 const SKIN = .11;
 const MAX_TILES = 2;
 const MAX_OPENINGS = 14;
@@ -11,7 +11,7 @@ const still = new Vector3();
 const upright = { x: 0, y: 0, z: 0, w: 1 };
 
 function work(volume, core, stiffness) {
-  return volume * stiffness * (core ? 19000 : 6300);
+  return volume * stiffness * (core ? 11200 : 6300);
 }
 
 function cellVolume(size) {
@@ -25,6 +25,7 @@ export class TowerBreach {
     this.probes = [];
     this.center = new Vector3();
     this.reach = new Vector3();
+    this.swept = new Map();
     this.nextVicinityCheck = 0;
     this.nearTower = false;
     this.isTower = (collider) => {
@@ -34,9 +35,20 @@ export class TowerBreach {
   }
 
   ahead(craft, time) {
-    if (craft.groundEntry || craft.root.retired) return;
     const physics = this.world.physics;
-    const root = craft.root.physics.body;
+    for (const [part, sweep] of this.swept) {
+      const position = sweep.before.copy(part.physics.body.translation());
+      const clear = !this.impact || this.impact.bounds.distanceToPoint(position) > part.contactRadius;
+      if (craft.groundEntry || part.retired || (time > sweep.until && (clear || part.physics.body.isSleeping()))) {
+        physics.sweepTower(part.physics, false);
+        this.swept.delete(part);
+        part.towerSweep = false;
+      }
+    }
+    if (craft.groundEntry) return;
+    const lead = craft.root.retired ? craft.parts.find((part) => part.role === 'body' && !part.retired) : craft.root;
+    if (!lead) return;
+    const root = lead.physics.body;
     const radius = Math.max(craft.spec.length, craft.spec.span) * .75 + 5;
     this.center.copy(root.translation());
     if (time >= this.nextVicinityCheck) {
@@ -55,26 +67,27 @@ export class TowerBreach {
       const collider = part.physics.collider;
       if (collider.isSensor()) continue;
       const incoming = vec(part.physics.body.linvel());
-      if (incoming.lengthSq() < MIN_SPEED ** 2) continue;
+      if (incoming.lengthSq() < (part.towerSweep ? .5 : MIN_SPEED) ** 2) continue;
+      const horizon = part.role === 'body' || part.towerSweep ? HORIZON : STEP * 1.35;
       const start = vec(collider.translation());
       if (start.distanceToSquared(this.center) > radius * radius) continue;
       const rotation = collider.rotation();
       const shape = collider.shape;
-      const hit = physics.world.castShape(start, rotation, incoming, shape, SKIN, HORIZON, false,
+      const hit = physics.world.castShape(start, rotation, incoming, shape, SKIN, horizon, false,
         RAPIER.QueryFilterFlags.ONLY_FIXED, undefined, collider, undefined, this.isTower);
       if (!hit) continue;
       const object = physics.objects.get(hit.collider.handle);
       // World casts return the fixed collider's witness and normal in world space.
       const normal = vec(hit.normal1);
       const speed = -incoming.dot(normal);
-      if (speed < MIN_SPEED) continue;
+      if (speed < (part.towerSweep ? .15 : MIN_SPEED)) continue;
       const contact = vec(hit.witness1);
-      this.probes.push({ part, shape, start, rotation, incoming, normal, speed, contact, section: object.section, arrival: hit.time_of_impact });
+      this.probes.push({ part, shape, start, rotation, incoming, normal, speed, contact, horizon,
+        section: object.section, arrival: hit.time_of_impact });
     }
     this.probes.sort((a, b) => a.arrival - b.arrival);
     let tiles = 0, openings = MAX_OPENINGS;
     for (const probe of this.probes) {
-      if (!openings) break;
       if (probe.part.retired) continue;
       const { section } = probe;
       const mass = probe.part.physics.mass + (probe.part.attached ? craft.spec.mass * .038 : 0);
@@ -82,7 +95,10 @@ export class TowerBreach {
       if (!section.cells) {
         const rows = section.size[1] >= 24 ? 3 : 2;
         const estimated = work(cellVolume(section.size) / (16 * rows), false, section.load);
-        if (energy < estimated * 1.3 || tiles >= MAX_TILES) continue;
+        if (energy < estimated * 1.3 || tiles >= MAX_TILES || !openings) {
+          if (probe.part.towerSweep) this.stopAtCell(probe.part, probe.normal, probe.arrival);
+          continue;
+        }
         this.damage.tile(section);
         tiles++;
       }
@@ -91,23 +107,33 @@ export class TowerBreach {
   }
 
   cut(craft, probe, section, energy, mass, remaining, time) {
-    const { part, shape, start, rotation, incoming, normal, speed, contact } = probe;
+    const { part, shape, start, rotation, incoming, normal, speed, contact, horizon } = probe;
     const cells = [];
+    const axial = craft.entryForward ? -craft.entryForward.dot(normal) : speed / incoming.length();
+    const fuselage = part.attached && part.role === 'body' && axial > .61 && speed / incoming.length() > .64;
+    const travelling = fuselage && (this.impact?.section === section || speed >= Math.max(41, craft.spec.trimSpeed * .59));
+    // Rooms behind the façade have lighter partitions. A grazing wing still meets the full edge.
+    const allowance = travelling ? (craft.spec.mass * .05) : 0;
+    energy += .5 * allowance * speed * speed;
+    mass += allowance;
     // The old block has been replaced before this physics step, so test the
     // small cells directly while the broad phase is still on the old snapshot.
-    const reach = part.size.length() * .72 + section.cellRadius + incoming.length() * HORIZON;
+    const reach = part.size.length() * .72 + section.cellRadius + incoming.length() * horizon;
     for (const cell of section.cells) {
-      if (cell.released || cell.queued) continue;
+      if (cell.released) continue;
       if (cell.mesh.position.distanceToSquared(start) > reach * reach) continue;
       const hit = shape.castShape(start, rotation, incoming, section.cellShape,
-        cell.mesh.position, upright, still, SKIN, HORIZON, false);
+        cell.mesh.position, upright, still, SKIN, horizon, false);
       if (hit) cells.push({ cell, arrival: hit.time_of_impact });
     }
     cells.sort((a, b) => a.arrival - b.arrival);
-    let spent = 0, opened = 0;
-    for (const { cell } of cells) {
-      const resistance = work(cellVolume(cell.size), cell.core, section.load);
-      if (energy - spent < resistance * 1.18 || opened >= remaining) break;
+    let spent = 0, opened = 0, blocked;
+    for (const { cell, arrival } of cells) {
+      const resistance = work(cellVolume(cell.size), cell.core, section.load) * (travelling ? .81 : 1);
+      if (cell.queued || energy - spent < resistance * 1.16 || opened >= remaining) {
+        blocked = arrival;
+        break;
+      }
       spent += resistance;
       const drift = cell.mesh.position.clone().sub(contact).clampLength(0, 12).multiplyScalar(.32)
         .addScaledVector(incoming, .13).addScaledVector(normal, -1.8);
@@ -116,25 +142,44 @@ export class TowerBreach {
       if (cell.core) section.openedCore = (section.openedCore ?? 0) + 1;
       opened++;
     }
-    if (!opened) return 0;
+    if (!opened) {
+      if (part.towerSweep && blocked !== undefined) this.stopAtCell(part, normal, blocked);
+      return 0;
+    }
     if (section.openedCore >= 3 && section.openedCells >= section.cells.length * .32) {
       this.damage.queueOverhang(section, contact, .27);
     }
     const exitSpeed = Math.sqrt(2 * (energy - spent) / mass);
-    const impulse = Math.min(mass * (speed - exitSpeed), part.physics.mass * speed * .62);
+    const impulse = Math.min(mass * (speed - exitSpeed), part.physics.mass * speed * (travelling ? .22 : .58));
     const body = part.physics.body;
     const center = vec(body.worldCom());
     const lever = contact.clone().sub(center).clampLength(0, Math.max(1, part.size.length() * .56));
-    body.applyImpulseAtPoint(normal.clone().multiplyScalar(impulse), center.add(lever), true);
-    if (!craft.breakup && !this.impact && part.attached && part.role === 'body' && speed >= 52) {
+    body.applyImpulseAtPoint(normal.clone().multiplyScalar(impulse), center.addScaledVector(lever, travelling ? .43 : 1), true);
+    if (!craft.breakup && !this.impact && travelling && speed >= Math.max(48, craft.spec.trimSpeed * .62)) {
       this.beginImpact(craft, probe, time);
     }
+    if (this.impact?.section === section && (part.attached || part.torn !== undefined)) {
+      if (!part.towerSweep) {
+        part.towerSweep = true;
+        this.world.physics.sweepTower(part.physics, true);
+        this.swept.set(part, { before: vec(body.translation()) });
+      }
+      this.swept.get(part).until = time + .12;
+    }
+    if (part.towerSweep && blocked !== undefined) this.stopAtCell(part, normal, blocked);
     craft.hit(part, impulse, contact, time, false, {
       surface: 'Tower façade', normal, normalImpulse: impulse, relative: incoming,
       velocity: incoming, structure: true, penetration: opened,
     });
     if (impulse > 100) this.world.effects.breach(contact, normal, incoming, clamp(spent / energy * 2.4, .27, 1.2));
     return opened;
+  }
+
+  stopAtCell(part, normal, arrival) {
+    const body = part.physics.body;
+    const velocity = vec(body.linvel());
+    const inward = velocity.dot(normal);
+    if (inward < 0) body.setLinvel(velocity.addScaledVector(normal, -inward * (1 - clamp(arrival / STEP - .08, 0, 1))), true);
   }
 
   beginImpact(craft, { part, contact, normal, incoming, speed, section }, time) {
@@ -162,6 +207,17 @@ export class TowerBreach {
     const impact = this.impact;
     if (!impact || craft.groundEntry) return;
     const { part, section, entry, exit, exitNormal, bounds, travel, normal, incoming, direction, tip, strength } = impact;
+    for (const [item, sweep] of this.swept) {
+      if (item.retired || item.remnant) continue;
+      const body = item.physics.body;
+      const velocity = vec(body.linvel());
+      const reverse = velocity.dot(direction);
+      if (reverse < 0) body.setLinvel(velocity.addScaledVector(direction, -reverse), true);
+      // Joint reaction can also move a cutting section backward within the same tick.
+      const position = vec(body.translation());
+      const displacement = position.clone().sub(sweep.before).dot(direction);
+      if (displacement < -.0001) body.setTranslation(position.addScaledVector(direction, -displacement), true);
+    }
     if (impact.exploded === undefined) {
       const body = part.physics.body;
       const progress = tip.clone().applyQuaternion(orientation(body)).add(vec(body.translation())).sub(entry).dot(direction);
@@ -169,7 +225,8 @@ export class TowerBreach {
       const age = time - impact.time;
       const depth = clamp(travel * .36, 3.2, 11);
       // A blocked strike can burst inside the damaged façade only after entering it.
-      const entered = impact.progress >= depth || (age > .22 && impact.progress > Math.min(5, depth * .58) && section.openedCells >= 4);
+      const entered = section.openedCells >= 3 && (impact.progress >= depth
+        || (age > .22 && impact.progress > Math.min(5, depth * .58) && section.openedCells >= 4));
       if (age >= .028 && entered) {
         const origin = entry.clone().addScaledVector(direction, Math.min(impact.progress, travel - .46));
         if (!craft.startBreakup(origin, normal, incoming, time)) return;
@@ -179,6 +236,11 @@ export class TowerBreach {
         this.world.effects.catastrophicBurst(origin, normal, incoming, strength);
         this.damage.damageOpening(section, origin, normal);
       } else if (age > .49) {
+        for (const item of this.swept.keys()) {
+          this.world.physics.sweepTower(item.physics, false);
+          item.towerSweep = false;
+        }
+        this.swept.clear();
         this.impact = craft.towerEntry = undefined;
       }
       return;

@@ -1,5 +1,4 @@
 import { BufferGeometry, DoubleSide, Euler, Float32BufferAttribute, MathUtils, Matrix4, Mesh, MeshStandardMaterial, Quaternion, Vector3 } from 'three';
-import { ConvexGeometry } from 'three/addons/geometries/ConvexGeometry.js';
 import { RAPIER, orientation, vec } from './physics.js';
 import { ShardPool } from './shards.js';
 
@@ -185,22 +184,29 @@ export function drawBuckle(part) {
   part.drawnCrush = part.crush;
 }
 
-function debrisShape(x, y, z, skew) {
-  const points = [];
-  for (const sy of [-1, 1]) {
-    points.push(new Vector3(-x * .76, sy * y, -z * .58), new Vector3(x * .92, sy * y, -z * skew),
-      new Vector3(x * skew, sy * y + y * .88, z * .91), new Vector3(-x * .51, sy * y - y * .61, z * .63));
-  }
-  return points;
+function foldedPanel() {
+  const panel = new BufferGeometry();
+  panel.setAttribute('position', new Float32BufferAttribute([
+    -.49, .10, -.48, .05, -.28, -.36, .47, -.15, -.5,
+    -.39, .32, .03, -.08, -.29, -.04, .49, -.03, .07,
+    -.49, .48, .43, .02, -.24, .5, .35, .21, .33,
+  ], 3));
+  panel.setAttribute('color', new Float32BufferAttribute([
+    .63,.64,.66, .35,.38,.40, .76,.74,.71, .87,.87,.86, .91,.91,.90,
+    .73,.74,.78, .48,.53,.55, .88,.88,.86, .59,.61,.62,
+  ], 3));
+  panel.setIndex([0,1,3,1,4,3,1,2,5,1,5,4,3,4,6,4,7,6,4,5,8,4,8,7]);
+  panel.computeVertexNormals();
+  return panel;
 }
 
 export class AirframeDebris {
-  constructor(scene, physics, prepareMaterial) {
+  constructor(scene, physics, prepareMaterial, lowQuality) {
     this.total = 0;
     this.seed = 56217;
-    const material = new MeshStandardMaterial({ roughness: .62, metalness: .52 });
+    const material = new MeshStandardMaterial({ roughness: .55, metalness: .30, side: DoubleSide, vertexColors: true });
     prepareMaterial(material);
-    this.pool = new ShardPool(scene, physics, new ConvexGeometry(debrisShape(.5, .36, .5, .57)), material, 36);
+    this.pool = new ShardPool(scene, physics, foldedPanel(), material, lowQuality ? 44 : 56);
     this.axis = new Vector3();
     this.position = new Vector3();
     this.velocity = new Vector3();
@@ -244,23 +250,36 @@ export class AirframeDebris {
     }
   }
 
-  scatter(part, position, normal, incoming, time, crater) {
+  scatter(part, position, normal, incoming, time, crater, tearing) {
     const body = part.physics.body;
     const linear = vec(body.linvel()).clampLength(0, incoming.length());
+    const angular = vec(body.angvel());
+    const pose = orientation(body);
     const drift = incoming.clone().addScaledVector(normal, -incoming.dot(normal) * (crater ? 1 : .32));
-    const count = part.role === 'body' ? 4 : part.role === 'gear' ? 1 : 2;
+    const fuselage = part.role === 'body';
+    const count = tearing ? (fuselage ? 2 : 1) : (fuselage ? 5 : part.role === 'gear' ? 1 : 2);
+    const surface = part.hullPoints;
+    if (fuselage && !tearing) this.pool.makeRoom(2);
     for (let i = 0; i < count; i++) {
       const axis = this.axis.set(this.random() - .5, this.random() - .5, this.random() - .5).normalize();
-      const size = clamp(part.size.length() * (.009 + this.random() * .026), .12, 1.32);
-      this.size.set(size * (1 + this.random() * .4), size * (.17 + this.random() * .25), size * (.54 + this.random() * .68));
-      this.position.copy(position).addScaledVector(axis, size * 1.8);
-      this.velocity.copy(drift).multiplyScalar(crater ? .21 : .55).addScaledVector(linear, crater ? .51 : .38)
-        .addScaledVector(axis, 8 + this.random() * 17);
-      if (crater) this.velocity.y = 3 + this.velocity.y * .44 + Math.max(0, -linear.y) * .16;
-      this.rotation.setFromEuler(this.euler.set(this.random() * 6.28, this.random() * 6.28, this.random() * 6.28));
-      this.spin.copy(axis).multiplyScalar(4 + this.random() * 12);
+      const frame = i === 0 || (!tearing && i === 1 && fuselage);
+      const size = clamp(part.size.length() * (frame ? .16 : .054 + this.random() * .085), .16, frame ? 3.2 : 1.6);
+      this.size.set(size * (1 + this.random() * .24), size * (.25 + this.random() * .42), size * (.68 + this.random() * .58));
+      this.position.set(0, 0, 0);
+      if (surface) this.position.fromArray(surface, Math.floor(this.random() * surface.length / 3) * 3).applyQuaternion(pose).multiplyScalar(.69);
+      this.position.addScaledVector(axis, size * .24).add(position);
+      this.velocity.copy(this.position).sub(position).cross(angular).negate().clampLength(0, 14)
+        .addScaledVector(linear, .79).addScaledVector(drift, crater ? .075 : .22).addScaledVector(axis, 3 + this.random() * 10);
+      if (crater && crater.contains(this.position)) {
+        // A panel born below the visible bowl would tunnel through the one-sided mesh.
+        crater.placeOnSurface(this.position, this.size.y * .46, true);
+        this.velocity.y = Math.max(-18, this.velocity.y * .55) + (frame ? 2.0 : 7.5);
+      }
+      this.rotation.setFromEuler(this.euler.set(this.random() * 3.14, this.random() * 6.28, this.random() * 3.14)).premultiply(pose);
+      this.spin.copy(angular).multiplyScalar(.55).addScaledVector(axis, 2 + this.random() * 8);
+      const color = i % 3 === 0 ? '#dbd2c3' : PANEL_COLORS[i % PANEL_COLORS.length];
       if (!this.pool.spawn(this.position, this.rotation, this.velocity, this.spin, this.size,
-        PANEL_COLORS[i % PANEL_COLORS.length], .5 + size ** 2 * 16, time, true, crater)) break;
+        color, .7 + size ** 2 * 26, time, true, crater)) break;
       this.total++;
     }
   }

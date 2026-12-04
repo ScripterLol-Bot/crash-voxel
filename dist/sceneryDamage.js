@@ -78,7 +78,10 @@ export class SceneryDamage {
     }
     section.facadeMaterial = this.materials.get(key);
     this.clad(section.mesh, section.facadeMaterial, section.color);
-    if (section.breachable) this.towers.addFloor(section);
+    if (section.breachable) {
+      this.world.physics.setTowerSurface(section.physics);
+      this.towers.addFloor(section);
+    }
   }
 
   clad(mesh, facade, color) {
@@ -160,6 +163,7 @@ export class SceneryDamage {
           if (!section.breachable) world.scene.add(mesh);
           const cell = { mesh, size, section, core: (i === 1 || i === 2) && (k === 1 || k === 2) };
           cell.physics = world.physics.addFixed(edge(size), coordinates, { type: 'section', section, cell });
+          if (section.breachable) world.physics.setTowerSurface(cell.physics);
           section.cells.push(cell);
         }
       }

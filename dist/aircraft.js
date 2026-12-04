@@ -78,7 +78,7 @@ export async function loadAircraft({ scene, physics, spec, spawn, prepareMateria
   model.updateMatrixWorld(true);
   const nodes = [];
   model.traverse((node) => { if (node.name.startsWith('P_')) nodes.push(node); });
-  const aircraft = new Aircraft({ scene, physics, spec, spawn, effects, prepareMaterial, onEvent });
+  const aircraft = new Aircraft({ scene, physics, spec, spawn, effects, prepareMaterial, onEvent, lowQuality });
   const totalWeight = nodes.reduce((total, node) => {
     const id = node.name.slice(2);
     return total + (weight[id] ?? weight[roleFor(id)]);
@@ -176,7 +176,7 @@ export async function loadAircraft({ scene, physics, spec, spawn, prepareMateria
 }
 
 class Aircraft {
-  constructor({ scene, physics, spec, spawn, effects, prepareMaterial, onEvent }) {
+  constructor({ scene, physics, spec, spawn, effects, prepareMaterial, onEvent, lowQuality }) {
     Object.assign(this, { scene, physics, spec, spawn, effects, onEvent });
     this.parts = [];
     this.byId = new Map();
@@ -188,7 +188,7 @@ class Aircraft {
     this.wrecked = false;
     this.firstImpact = false;
     this.contactCount = 0;
-    this.debris = new AirframeDebris(scene, physics, prepareMaterial);
+    this.debris = new AirframeDebris(scene, physics, prepareMaterial, lowQuality);
     this.buckleCursor = this.colliderCursor = this.nextHullUpdate = 0;
   }
 
@@ -296,12 +296,14 @@ class Aircraft {
   }
 
   hit(part, impulse, position, time, water, contact = {}) {
+    if (part.retired || part.remnant) return;
     const relative = contact.relative ?? contact.velocity ?? vec(part.physics.body.linvel());
     const normal = contact.normal ?? relative.clone().normalize().negate();
     const { speed, normalSpeed, slideSpeed, shock } = resolveCrashLoad(part, this.spec.mass,
       impulse, contact.normalImpulse, relative, normal, water);
     const penetration = contact.penetration ?? 0;
-    if (part.retired || !Number.isFinite(shock)) return;
+    if (!Number.isFinite(shock)) return;
+    if (part.groundEntry && !water && normal.y > .34 && contact.solid && !contact.structure && shock > 6) part.groundStrike = time;
     const groundBreakup = !this.groundEntry && !this.breakup && contact.terrain && !water && part.attached && part.role === 'body'
       && normal.y > .42 && this.entryForward?.y < -.44 && -relative.y > 46 && normalSpeed > 56 && shock > 24
       && !contact.terrain.isSubmerged(position);
@@ -310,6 +312,7 @@ class Aircraft {
     if (contact.frangible && normalSpeed > 13 && shock > 6 && part.role !== 'gear') {
       this.absorbRebound(part, normal, normalSpeed, time);
     }
+    const towerWing = part.role === 'wing' && (contact.frangible || penetration > 0);
     if (!penetration && !groundBreakup && time < part.impactAt + .05) return;
     if (shock < 4.2 && !penetration) {
       if (!water && slideSpeed > 9 && impulse > part.physics.mass * .18 && time > (part.scrapeAt ?? -10) + .13) {
@@ -323,10 +326,12 @@ class Aircraft {
     const details = { type: 'contact', time, impulse, inward: normalSpeed,
       section: part.name, surface: water ? 'Water' : contact.surface ?? 'Ground',
       speed: (contact.velocity ?? relative).length(), pitch: Math.asin(clamp(this.entryForward?.y ?? 0, -1, 1)) * 180 / Math.PI,
-      direction: relative.clone(), normal: normal.clone(), water, penetration,
+      direction: relative.clone(), normal: normal.clone(), water, penetration, peripheral: part.role === 'wing',
     };
-    if (part.attached && (penetration || shock >= (part.role === 'gear' ? 11 : 8)) && !this.firstImpact) {
+    const towerEntry = part === this.towerEntry?.part && penetration > 0 && !this.towerEntry.reported;
+    if (part.attached && (penetration || shock >= (part.role === 'gear' ? 11 : 8)) && (!this.firstImpact || towerEntry || groundBreakup)) {
       this.firstImpact = true;
+      if (towerEntry) this.towerEntry.reported = true;
       const cameraStrength = penetration ? Math.max(shock / 32, Math.min(.86, normalSpeed / 160)) : shock / 32;
       this.effects.majorImpact(position, Math.min(1.25, cameraStrength), details);
     }
@@ -339,9 +344,11 @@ class Aircraft {
     if (!this.groundEntry && !water && contact.solid && !contact.frangible && part.role !== 'gear' && normalSpeed > 24 && shock > 22) {
       this.absorbRebound(part, normal, normalSpeed, time);
     }
-    const hit = { point: position, normal, speed, shock, due: time, water, direct: true, penetration };
+    const hit = { point: position, normal, speed, shock: towerWing && !penetration ? Math.min(shock, 19 + normalSpeed * .31) : shock,
+      due: time, water, direct: true, penetration };
     this.absorbLoad(part, hit, time);
-    if (shock >= 15) transmitCrashLoad(part, hit, this.spec.length);
+    const transmitted = towerWing ? hit.shock * .34 : hit.shock;
+    if (transmitted >= 15) transmitCrashLoad(part, { ...hit, shock: transmitted }, this.spec.length);
   }
 
   beginGroundEntry(part, point, normal, incoming, normalSpeed, time, contact) {
@@ -361,7 +368,7 @@ class Aircraft {
       // Carry the approach into the newly excavated surface after the first solver contact.
       const entry = item.entryVelocity;
       const inward = Math.min(0, entry.dot(normal));
-      body.setLinvel(entry.clone().addScaledVector(normal, -inward * .37).multiplyScalar(.80), true);
+      body.setLinvel(entry.clone().addScaledVector(normal, -inward * .19).multiplyScalar(.86), true);
     }
   }
 
@@ -373,16 +380,19 @@ class Aircraft {
       const { body } = item.physics;
       const position = body.translation();
       this.physics.useCrater(item.physics, crater.contains(position, 1.12));
-      if (position.y > point.y + this.spec.radius) continue;
       const velocity = vec(body.linvel());
-      body.setLinvel(velocity.multiplyScalar(Math.exp(-dt * (position.y < point.y ? 6.8 : 2.3))), true);
+      const sinking = (point.y + this.spec.radius * .72 - position.y) / Math.max(2, crater.depth);
+      if (sinking <= 0) continue;
+      const outward = velocity.dot(normal);
+      if (outward > 0) velocity.addScaledVector(normal, -outward * .92);
+      body.setLinvel(velocity.multiplyScalar(Math.exp(-dt * (1.3 + Math.min(1.4, sinking) * 6.4))), true);
     }
     if (this.breakup) return;
     const body = part.physics.body;
     const leading = tip.clone().applyQuaternion(orientation(body)).add(vec(body.translation()));
     const depth = -leading.clone().sub(point).dot(normal);
     const age = time - entry.time;
-    if (age < .075 || (depth < Math.min(3.7, crater.depth * .46) && age < .30)) return;
+    if (age < .11 || (depth < Math.min(5.6, crater.depth * .47) && age < .39)) return;
 
     const origin = leading.clone();
     origin.y = clamp(origin.y, point.y - crater.depth * .64, point.y + .4);
@@ -401,16 +411,16 @@ class Aircraft {
   startBreakup(point, normal, incoming, time, crater) {
     if (this.breakup) return false;
     this.wrecked = true;
-    this.debris.pool.makeRoom(28);
+    this.debris.pool.makeRoom(40);
     const direction = incoming.clone().normalize();
     this.breakup = { point: point.clone(), normal: normal.clone(), incoming: incoming.clone(), crater, direction };
     for (const item of this.parts) {
       if (item.ejected || item.retired) continue;
       const offset = vec(item.physics.body.translation()).sub(point);
-      if (!item.attached && offset.length() > this.spec.length * .84) continue;
+      if (crater ? !item.groundEntry : !item.attached && offset.length() > this.spec.length * .54) continue;
       const distance = Math.max(0, -offset.dot(direction));
-      item.fragmentAfter = time + .055 + Math.min(.39, distance / Math.max(22, incoming.length() * .9));
-      item.fragmentBy = item.fragmentAfter + (crater ? .23 : .28);
+      item.crushAfter = time + Math.min(.55, distance / Math.max(22, incoming.length() * .78));
+      item.tearAfter = item.crushAfter + (crater ? .105 : .12);
     }
     this.onEvent?.({ type: 'fragmentation', time });
     return true;
@@ -422,12 +432,64 @@ class Aircraft {
     this.debris.scatter(part, position, normal, incoming, time, crater);
     this.effects.fragmentCloud(position, normal, incoming, Math.min(1.5, .5 + part.size.length() * .026), !!crater);
     this.physics.release(part.physics);
-    for (const child of part.children) this.physics.release(child.physics);
+    for (const child of part.children) this.detach(child, undefined, time);
     part.physics.body.setEnabled(false);
     part.node.visible = part.attached = part.burning = false;
     part.retired = true;
     part.health = 0;
     part.crush = 1;
+  }
+
+  advanceFragment(part, time) {
+    if (part.remnant || part.crushAfter === undefined || time < part.crushAfter) return false;
+    const { point, normal, crater, direction, incoming } = this.breakup;
+    const body = part.physics.body;
+    const position = vec(body.translation());
+    const nearImpact = crater ? part.groundStrike !== undefined
+      || (crater.contains(position, 1.09) && position.y < crater.center.y + part.size.length() * .28)
+      : position.clone().sub(point).dot(direction) > -part.size.length() * .43;
+    const stoppedNearby = time > part.tearAfter + .17 && vec(body.linvel()).lengthSq() < 16 ** 2
+      && position.distanceToSquared(point) < (this.spec.length * .52) ** 2;
+    const arriving = nearImpact || stoppedNearby;
+    if (part.crushStarted === undefined && (arriving || part.attached)) {
+      part.crushStarted = time;
+      const crease = position.clone().addScaledVector(direction, part.size.length() * .44);
+      setBuckle(part, crease, .89, { fold: true, normal });
+      part.health = Math.min(part.health, .46);
+    }
+    if (part.crushStarted === undefined) return false;
+    if (part.torn === undefined && time >= part.tearAfter && (arriving || time - part.crushStarted >= .19)) {
+      part.torn = time;
+      if (part !== this.root) this.detach(part, undefined, time);
+      part.tear?.forEach(openSeam);
+      this.debris.scatter(part, position, normal, incoming, time, crater, true);
+      this.effects.fragmentCloud(position, normal, incoming, Math.min(1.15, part.size.length() * .09), !!crater);
+    }
+    if (part.torn !== undefined && time >= part.torn + (part.role === 'body' ? .24 : .15)) {
+      if (!crater && part.role === 'body') {
+        this.leaveFuselageWreckage(part, time);
+        return false;
+      }
+      this.fragment(part, time);
+      return true;
+    }
+    return false;
+  }
+
+  leaveFuselageWreckage(part, time) {
+    const { body, collider } = part.physics;
+    const { incoming, normal } = this.breakup;
+    this.debris.scatter(part, vec(body.translation()), normal, incoming, time, undefined, true);
+    this.physics.release(part.physics);
+    for (const child of part.children) this.detach(child, undefined, time);
+    part.remnant = true;
+    part.attached = false;
+    part.health = 0;
+    part.crashLoad = part.releaseAt = part.failure = undefined;
+    this.physics.setFreeCollision(part.physics);
+    collider.setRestitution(0);
+    body.setAngularDamping(.68);
+    body.setLinearDamping(.29);
   }
 
   absorbRebound(part, normal, normalSpeed, time) {
@@ -475,7 +537,7 @@ class Aircraft {
       this.onEvent?.({ type: 'yield', section: part.name, time });
     }
     if (cuttingWing) {
-      part.sparDamage = (part.sparDamage ?? 0) + Math.min(.78, hit.penetration * .105 + shock * .024) * (.77 + .40 * moment);
+      part.sparDamage = (part.sparDamage ?? 0) + Math.min(.78, hit.penetration * .132 + shock * .025) * (.77 + .40 * moment);
     }
     if (part.jointLoad > 1.20 || part.health < .23 || part.sparDamage >= 1) {
       if (!part.failure || shock > part.failure.shock) part.failure = hit;
@@ -529,11 +591,7 @@ class Aircraft {
     if (this.groundEntry) this.advanceGroundEntry(dt, time);
     for (const part of this.parts) {
       if (part.retired) continue;
-      if (part.fragmentAfter !== undefined && time >= part.fragmentAfter && (time >= part.fragmentBy
-          || vec(part.physics.body.translation()).sub(this.breakup.point).dot(this.breakup.direction) > -part.size.length() * .27)) {
-        this.fragment(part, time);
-        continue;
-      }
+      if (this.breakup && this.advanceFragment(part, time)) continue;
       if (part.crashLoad && time >= part.crashLoad.due) {
         const hit = part.crashLoad;
         part.crashLoad = undefined;

@@ -275,7 +275,7 @@ export async function startSimulation({ aircraft, map, options, context, returnT
       const behindWall = impactCamera.dot(details.normal);
       if (behindWall < .25) impactCamera.addScaledVector(details.normal, .25 - behindWall);
     }
-    if (options.autoCamera && strength >= .38) {
+    if (options.autoCamera && strength >= .38 && !details.peripheral) {
       automatic = 2.4;
       setCamera(1);
     }
@@ -482,9 +482,10 @@ export async function startSimulation({ aircraft, map, options, context, returnT
         if (craft.groundEntry) {
           nextAim.copy(environment.crater.center).lerp(position, craft.breakup ? .09 : .23).addScaledVector(UP, 2.6);
           frameScale = Math.max(length * 1.22, environment.crater.radius * 2.1);
-        } else if (breachFace && t < focusThrough) {
-          // Stay outside the wall while the aircraft occupies the opening.
-          nextAim.copy(impactLocation).addScaledVector(breachFace, 1.4).addScaledVector(UP, length * .025);
+        } else if (breachFace && (t < focusThrough || craft.towerEntry?.exploded !== undefined)) {
+          // Keep the opening framed after the wreckage travels behind the building.
+          nextAim.copy(craft.towerEntry?.entry ?? impactLocation).addScaledVector(breachFace, 1.4).addScaledVector(UP, length * .025);
+          frameScale = length * 1.12 * Math.max(1, .85 / camera.aspect);
         } else {
           nextAim.lerp(impactLocation, .45);
         }

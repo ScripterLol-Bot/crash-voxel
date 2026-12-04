@@ -46,9 +46,8 @@ export class GroundCrater {
     if (this.mesh) return;
     const world = this.world;
     const radius = clamp(airframeLength * .27 + strength * 8, 10, 32);
-    const waterClearance = world.water ? Math.max(1.2, point.y - 1.35) : Infinity;
-    const depth = Math.min(waterClearance, radius * (paved ? .29 : .39));
-    const stretch = 1 + Math.min(.56, Math.hypot(velocity.x, velocity.z) / Math.max(1, -velocity.y) * .46);
+    const depth = radius * (paved ? .38 : .51) * clamp(.84 + strength * .16, .91, 1.15);
+    const stretch = 1 + Math.min(.67, Math.hypot(velocity.x, velocity.z) / Math.max(1, -velocity.y) * .62);
     const heading = Math.atan2(velocity.z, velocity.x);
     const dx = Math.cos(heading), dz = Math.sin(heading);
     const lift = paved ? Math.max(0, point.y - world.surfaceHeight(point.x, point.z)) : 0;
@@ -66,7 +65,7 @@ export class GroundCrater {
         const x = point.x + dx * along - dz * across;
         const z = point.z + dz * along + dx * across;
         const roughness = Math.sin(angle * 11 + ring * 14) * .21 + Math.sin(angle * 17 - ring * 9) * .13;
-        const bowl = -depth * (1 - smoothstep(ring, .10 + roughness * .1, .75 + roughness * .13));
+        const bowl = -depth * (1 - smoothstep(ring, .16 + roughness * .14, .83 + roughness * .14));
         const rim = (smoothstep(ring, .57, .81) - smoothstep(ring, .84, 1.17)) * radius * (.081 + roughness * .12);
         const y = world.surfaceHeight(x, z) + lift * (1 - smoothstep(ring, .87, 1.16)) + bowl + rim;
         positions.push(x, y + (row === rings.length - 1 ? -.065 : .09), z);
@@ -109,12 +108,12 @@ export class GroundCrater {
     return ((x * dx + z * dz) / stretch) ** 2 + (z * dx - x * dz) ** 2 < reach ** 2;
   }
 
-  placeOnSurface(position, clearance) {
+  placeOnSurface(position, clearance, minimum = false) {
     if (!this.mesh) return;
     const base = this.world.surfaceHeight(position.x, position.z);
     if (position.y > base + 2.4) return;
     this.probe.ray.origin.set(position.x, base + 4, position.z);
     const hit = this.probe.intersectObject(this.mesh, false)[0];
-    if (hit) position.y = hit.point.y + clearance;
+    if (hit) position.y = minimum ? Math.max(position.y, hit.point.y + clearance) : hit.point.y + clearance;
   }
 }
