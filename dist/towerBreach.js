@@ -1,5 +1,5 @@
-import { MathUtils, Vector3 } from 'three';
-import { RAPIER, STEP, vec } from './physics.js';
+import { Box3, MathUtils, Ray, Vector3 } from 'three';
+import { orientation, RAPIER, STEP, vec } from './physics.js';
 
 const { clamp } = MathUtils;
 const MIN_SPEED = 23;
@@ -34,6 +34,7 @@ export class TowerBreach {
   }
 
   ahead(craft, time) {
+    if (craft.groundEntry || craft.root.retired) return;
     const physics = this.world.physics;
     const root = craft.root.physics.body;
     const radius = Math.max(craft.spec.length, craft.spec.span) * .75 + 5;
@@ -125,28 +126,88 @@ export class TowerBreach {
     const center = vec(body.worldCom());
     const lever = contact.clone().sub(center).clampLength(0, Math.max(1, part.size.length() * .56));
     body.applyImpulseAtPoint(normal.clone().multiplyScalar(impulse), center.add(lever), true);
+    if (!craft.breakup && !this.impact && part.attached && part.role === 'body' && speed >= 52) {
+      this.beginImpact(craft, probe, time);
+    }
     craft.hit(part, impulse, contact, time, false, {
       surface: 'Tower façade', normal, normalImpulse: impulse, relative: incoming,
       velocity: incoming, structure: true, penetration: opened,
     });
-    const flash = craft.towerExplosion(part, contact, speed, opened, time);
-    const fragmented = part.attached && part.role === 'body' && speed >= 76 && section.openedCells >= 4
-      && craft.startBreakup(contact, normal, incoming, time);
-    if (flash || fragmented) {
-      // The collider witness may be deep inside a damaged floor. Vent through the outside face.
-      const local = contact.clone().sub(section.mesh.position);
-      let exit = Infinity;
-      for (let axis = 0; axis < 3; axis++) {
-        const direction = normal.getComponent(axis);
-        if (Math.abs(direction) < .01) continue;
-        const edge = Math.sign(direction) * section.size[axis] * .5;
-        exit = Math.min(exit, (edge - local.getComponent(axis)) / direction);
-      }
-      const vent = contact.clone().addScaledVector(normal, Math.max(0, exit) + 2);
-      this.world.effects.catastrophicBurst(vent, normal, incoming, clamp(speed / 88, .95, 1.8));
-      this.damage.damageOpening(section, contact, normal);
-    }
     if (impulse > 100) this.world.effects.breach(contact, normal, incoming, clamp(spent / energy * 2.4, .27, 1.2));
     return opened;
+  }
+
+  beginImpact(craft, { part, contact, normal, incoming, speed, section }, time) {
+    const direction = incoming.clone().normalize();
+    const half = new Vector3(...section.size).multiplyScalar(.5);
+    const bounds = new Box3(section.mesh.position.clone().sub(half), section.mesh.position.clone().add(half));
+    const inside = bounds.clone().expandByScalar(-.06).clampPoint(contact, new Vector3());
+    const exit = new Ray(inside, direction).intersectBox(bounds, new Vector3());
+    const entry = new Ray(inside, direction.clone().negate()).intersectBox(bounds, new Vector3());
+    const travel = entry.distanceTo(exit);
+    if (travel < 3) return;
+    const exitNormal = new Vector3();
+    for (let axis = 0; axis < 3; axis++) {
+      const edge = direction.getComponent(axis) >= 0 ? bounds.max : bounds.min;
+      if (Math.abs(exit.getComponent(axis) - edge.getComponent(axis)) < .012) exitNormal.setComponent(axis, Math.sign(direction.getComponent(axis)));
+    }
+    exitNormal.normalize();
+    const body = part.physics.body;
+    const tip = contact.clone().sub(vec(body.translation())).applyQuaternion(orientation(body).invert());
+    this.impact = craft.towerEntry = { part, section, entry, exit, exitNormal, bounds, travel,
+      normal: normal.clone(), incoming: incoming.clone(), direction, tip, time, progress: 0, strength: clamp(speed / 83, .88, 1.8) };
+  }
+
+  advanceImpact(craft, time) {
+    const impact = this.impact;
+    if (!impact || craft.groundEntry) return;
+    const { part, section, entry, exit, exitNormal, bounds, travel, normal, incoming, direction, tip, strength } = impact;
+    if (impact.exploded === undefined) {
+      const body = part.physics.body;
+      const progress = tip.clone().applyQuaternion(orientation(body)).add(vec(body.translation())).sub(entry).dot(direction);
+      impact.progress = Math.max(impact.progress, progress);
+      const age = time - impact.time;
+      const depth = clamp(travel * .36, 3.2, 11);
+      // A blocked strike can burst inside the damaged façade only after entering it.
+      const entered = impact.progress >= depth || (age > .22 && impact.progress > Math.min(5, depth * .58) && section.openedCells >= 4);
+      if (age >= .028 && entered) {
+        const origin = entry.clone().addScaledVector(direction, Math.min(impact.progress, travel - .46));
+        if (!craft.startBreakup(origin, normal, incoming, time)) return;
+        impact.exploded = time;
+        impact.origin = origin;
+        craft.onEvent?.({ type: 'explosion', section: part.name, time });
+        this.world.effects.catastrophicBurst(origin, normal, incoming, strength);
+        this.damage.damageOpening(section, origin, normal);
+      } else if (age > .49) {
+        this.impact = craft.towerEntry = undefined;
+      }
+      return;
+    }
+
+    const age = time - impact.exploded;
+    if (!impact.entryVented && age >= .055) {
+      impact.entryVented = true;
+      this.world.effects.towerVent(entry.clone().addScaledVector(normal, 1.2), normal, incoming, strength * .84);
+    }
+    if (impact.exitVented || age < .085 || age > 1.15) return;
+    // Follow the cut to the exit. An intact cell on the path blocks the outward dust.
+    const segment = exit.clone().sub(impact.origin);
+    const length = segment.length();
+    const ray = new Ray(impact.origin, segment.divideScalar(length));
+    const half = new Vector3(...section.cells[0].size).multiplyScalar(.5).addScalar(.03);
+    const cellBounds = new Box3();
+    const crossing = new Vector3();
+    for (const cell of section.cells) {
+      if (cell.released) continue;
+      const center = cell.mesh.position;
+      cellBounds.min.copy(center).sub(half);
+      cellBounds.max.copy(center).add(half);
+      if (cellBounds.containsPoint(impact.origin) || (ray.intersectBox(cellBounds, crossing)
+          && crossing.distanceToSquared(impact.origin) < length ** 2)) return;
+    }
+    if (!bounds.containsPoint(impact.origin)) return;
+    impact.exitVented = true;
+    this.world.effects.towerVent(exit.clone().addScaledVector(exitNormal, 1.2), exitNormal, incoming, strength * 1.12);
+    craft.onEvent?.({ type: 'tower-vent', section: part.name, time });
   }
 }

@@ -3,6 +3,7 @@ import { RAPIER } from './physics.js';
 
 export class ShardPool {
   constructor(scene, physics, geometry, material, capacity) {
+    this.physics = physics;
     this.mesh = new InstancedMesh(geometry, material, capacity);
     this.mesh.instanceMatrix.setUsage(DynamicDrawUsage);
     this.mesh.frustumCulled = false;
@@ -24,7 +25,7 @@ export class ShardPool {
     this.matrix = new Matrix4();
   }
 
-  spawn(position, rotation, velocity, spin, size, color, mass, time, wreckage = false) {
+  spawn(position, rotation, velocity, spin, size, color, mass, time, wreckage = false, crater) {
     if (!this.free.length) return false;
     const item = this.free.pop();
     const { body, collider } = item.object;
@@ -33,6 +34,8 @@ export class ShardPool {
     item.born = time;
     item.wreckage = wreckage;
     item.settled = false;
+    item.crater = crater;
+    this.physics.useCrater(item.object, !!crater?.contains(position, 1.1));
     body.setTranslation(position, false);
     body.setRotation(rotation, false);
     collider.setHalfExtents(this.half.copy(size).multiplyScalar(.5));
@@ -53,16 +56,15 @@ export class ShardPool {
     }
   }
 
-  sync(time, cameraPosition, crater) {
+  sync(time, cameraPosition) {
     let live = 0;
     for (const item of this.active) {
       const { body } = item.object;
       const p = body.translation();
       this.position.set(p.x, p.y, p.z);
       const age = time - item.born;
+      if (item.crater && !item.settled) this.physics.useCrater(item.object, item.crater.contains(this.position, 1.12));
       if (item.wreckage && !item.settled && body.isSleeping()) {
-        crater?.settle(this.position, item.size.y * .5);
-        body.setTranslation(this.position, false);
         body.setEnabled(false);
         item.settled = true;
       }

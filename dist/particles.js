@@ -80,6 +80,7 @@ export class FlightParticles {
     this.active = [];
     this.sorted = [];
     this.clock = new Map();
+    this.wreckFires = [];
     this.direction = new Vector3();
     this.viewPoint = new Vector3();
     this.breachOrigin = new Vector3();
@@ -187,8 +188,9 @@ export class FlightParticles {
 
   catastrophicBurst(position, normal, incoming, strength, ground = false) {
     this.audio.impact(strength, 'blast');
-    const drift = this.direction.copy(incoming).addScaledVector(normal, -incoming.dot(normal))
-      .multiplyScalar(.14).addScaledVector(normal, ground ? 19 : 12);
+    const drift = this.direction.copy(incoming);
+    if (ground) drift.addScaledVector(normal, -incoming.dot(normal));
+    drift.multiplyScalar(ground ? .20 : .27).addScaledVector(normal, ground ? 21 : 2);
     // Keep a share of the usual frame and pool budget free for the fireball.
     const fireCount = ground ? this.flashReserve / 2 : this.flashReserve * .75;
     this.emit('flame', position, drift, 1.6, .46, strength * 12, 17, 4, 1, true, true, true);
@@ -204,11 +206,42 @@ export class FlightParticles {
       const angle = (i + this.random() * .6) / dustCount * Math.PI * 2;
       const push = (9 + this.random() * 17) * strength;
       this.tangent.set(Math.sin(angle) * push, (2.1 + this.random() * 6.6) * strength, Math.cos(angle) * push);
-      if (!ground) this.tangent.addScaledVector(normal, push * .65);
+      if (!ground) this.tangent.addScaledVector(drift, .42);
       const source = this.breachOrigin.copy(position).addScaledVector(this.tangent, .14);
       this.emit('dust', source, this.tangent, 4.2, ground ? 3.65 : 2.35, strength * 5.5,
         ground ? 7.1 : 5.8, .26, .73, false, true, true);
     }
+  }
+
+  towerVent(position, normal, incoming, strength) {
+    const push = this.direction.copy(incoming).multiplyScalar(.22).addScaledVector(normal, 18 * strength);
+    const outward = push.dot(normal);
+    if (outward < 13) push.addScaledVector(normal, 13 - outward);
+    for (let i = 0; i < this.flashReserve / 2; i++) {
+      const spark = i % 5 === 0;
+      this.emit(spark ? 'embers' : 'dust', position, push, 10 * strength, spark ? 1.05 : 3.15,
+        spark ? .72 : 3.6 * strength, spark ? -.24 : 7.5, spark ? -8 : .61, spark ? 1 : .80, spark, true, true);
+    }
+  }
+
+  wreckFire(position, size, start) {
+    this.wreckFires.push({ position: position.clone(), size, start, next: start });
+  }
+
+  advanceFires(time) {
+    let count = 0;
+    for (const fire of this.wreckFires) {
+      const age = time - fire.start;
+      if (age > 13) continue;
+      this.wreckFires[count++] = fire;
+      if (time < fire.next) continue;
+      fire.next = time + .13 + this.random() * .12 + age * .015;
+      const size = fire.size * (1 - age * .045);
+      const rise = this.direction.set(1.1, 4.1 + size * 1.55, .55);
+      this.emit('flame', fire.position, rise, size * 1.15, 1.05, size * 1.65, 3.2, 2.4, 1, true, true);
+      if (this.random() < .68) this.emit('smoke', fire.position, rise, size, 4.25, size * 1.4, 4.2, 1.3, .70, false, true);
+    }
+    this.wreckFires.length = count;
   }
 
   fragmentCloud(position, normal, incoming, strength, ground) {

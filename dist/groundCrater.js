@@ -1,4 +1,5 @@
 import { BufferAttribute, BufferGeometry, Color, MathUtils, Mesh, MeshStandardMaterial, Raycaster, Vector4 } from 'three';
+import { RAPIER } from './physics.js';
 
 const { clamp, smoothstep } = MathUtils;
 
@@ -89,12 +90,26 @@ export class GroundCrater {
     mesh.name = 'Impact crater';
     mesh.receiveShadow = true;
     this.radius = radius;
+    this.depth = depth;
+    this.center = point.clone();
     this.cut.value.set(point.x, point.z, radius, point.y);
     this.direction.value.set(dx, dz, stretch, 0);
+    if (world.physics) {
+      const collider = RAPIER.ColliderDesc.trimesh(geometry.attributes.position.array, new Uint32Array(indices));
+      world.physics.addFixed(collider, [0, 0, 0], { type: 'crater', surface: 'Impact crater' });
+    }
     world.scene.add(mesh);
   }
 
-  settle(position, clearance) {
+  contains(position, margin = 1) {
+    if (!this.center) return false;
+    const x = position.x - this.center.x, z = position.z - this.center.z;
+    const { x: dx, y: dz, z: stretch } = this.direction.value;
+    const reach = this.radius * margin;
+    return ((x * dx + z * dz) / stretch) ** 2 + (z * dx - x * dz) ** 2 < reach ** 2;
+  }
+
+  placeOnSurface(position, clearance) {
     if (!this.mesh) return;
     const base = this.world.surfaceHeight(position.x, position.z);
     if (position.y > base + 2.4) return;

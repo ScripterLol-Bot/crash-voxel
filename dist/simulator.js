@@ -390,7 +390,7 @@ export async function startSimulation({ aircraft, map, options, context, returnT
     const surface = other.surface ?? (other.type === 'terrain' ? ground : other.section ? 'Structure' : 'Debris');
     craft.hit(source.part, impulse, contact, t, false, {
       surface, velocity: source.part.entryVelocity, relative: contactVelocity, normal, normalImpulse,
-      solid: other.type === 'terrain' || !!other.section, structure: !!other.section, frangible: !!other.section?.breachable,
+      solid: other.type === 'terrain' || other.type === 'crater' || !!other.section, structure: !!other.section, frangible: !!other.section?.breachable,
       terrain: other.type === 'terrain' ? environment : undefined, paved: other.type === 'terrain' && surface !== 'Ground',
     });
   }
@@ -431,6 +431,7 @@ export async function startSimulation({ aircraft, map, options, context, returnT
     }
     environment.damage.breach?.ahead(craft, t);
     physics.step(onContact);
+    environment.damage.breach?.advanceImpact(craft, t);
     const velocity = vec(craft.root.physics.body.linvel());
     if (oldVelocity) {
       report.sample(t, (oldVelocity.length() - velocity.length()) / (STEP * GRAVITY));
@@ -442,6 +443,7 @@ export async function startSimulation({ aircraft, map, options, context, returnT
     craft.structure(STEP, load, t, environment);
     report.sampleOccupants(t, environment);
     environment.update(STEP);
+    effects.advanceFires(t);
     if (aircraft.id === 'vortex' && aero.rpm > .84 && t % .027 < STEP) {
       for (const part of craft.parts) {
         if (part.role !== 'engine' || !part.attached || part.burning || part.failed) continue;
@@ -477,9 +479,9 @@ export async function startSimulation({ aircraft, map, options, context, returnT
       if (impactCamera && impactLocation.distanceToSquared(position) < (length * 15) ** 2) {
         const offset = position.distanceTo(impactLocation);
         let frameScale = (length + Math.min(offset, length * 4) * .47) * Math.max(1, .85 / camera.aspect);
-        if (craft.breakup?.ground) {
-          nextAim.copy(craft.breakup.point).addScaledVector(UP, 2.6);
-          frameScale = Math.max(frameScale, environment.crater.radius * 2.5);
+        if (craft.groundEntry) {
+          nextAim.copy(environment.crater.center).lerp(position, craft.breakup ? .09 : .23).addScaledVector(UP, 2.6);
+          frameScale = Math.max(length * 1.22, environment.crater.radius * 2.1);
         } else if (breachFace && t < focusThrough) {
           // Stay outside the wall while the aircraft occupies the opening.
           nextAim.copy(impactLocation).addScaledVector(breachFace, 1.4).addScaledVector(UP, length * .025);
@@ -610,7 +612,7 @@ export async function startSimulation({ aircraft, map, options, context, returnT
     sortie.craft.sync(elapsed, cameraMode === 2, sortie.aero.rpm);
     trackCamera(dt);
     sortie.craft.retireSmallDebris(t, camera.position);
-    sortie.craft.debris.pool.sync(t, camera.position, sortie.environment.crater);
+    sortie.craft.debris.pool.sync(t, camera.position);
     sortie.environment.sync(camera.position, elapsed);
     sortie.light.update?.(t);
     sortie.effects.update(elapsed, camera);

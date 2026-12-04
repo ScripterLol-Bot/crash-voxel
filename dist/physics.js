@@ -3,12 +3,15 @@ import { Quaternion, Vector3 } from 'three';
 
 export const STEP = 1 / 120;
 export const GRAVITY = 9.80665;
-const ATTACHED = 0x00010006;
-const FREE = 0x00040007;
-const SHARD = 0x00080002;
+const ATTACHED = 0x00010016;
+const FREE = 0x00040017;
+const SHARD = 0x00080012;
 const WORLD = 0x0002000D;
-const SCENERY_DEBRIS = 0x00040003;
-const BREACH_DEBRIS = 0x00080002;
+const TERRAIN = 0x0010000D;
+const CRATER = 0x0020000D;
+const SCENERY_DEBRIS = 0x00040013;
+const BREACH_DEBRIS = SHARD;
+const GROUND_FILTER = 0x0030;
 const ROTATION = { x: 0, y: 0, z: 0, w: 1 };
 let initialized;
 
@@ -36,9 +39,10 @@ class Physics {
 
   addFixed(shape, position, metadata = {}) {
     const body = this.world.createRigidBody(RAPIER.RigidBodyDesc.fixed().setTranslation(...position));
-    const collider = this.world.createCollider(shape.setCollisionGroups(WORLD)
-      .setFriction(metadata.type === 'terrain' ? .88 : .62)
-      .setRestitution(metadata.type === 'terrain' ? .06 : .15), body);
+    const ground = metadata.type === 'terrain' || metadata.type === 'crater';
+    const groups = metadata.type === 'crater' ? CRATER : ground ? TERRAIN : WORLD;
+    const collider = this.world.createCollider(shape.setCollisionGroups(groups)
+      .setFriction(ground ? .88 : .62).setRestitution(ground ? .06 : .15), body);
     const object = { ...metadata, body, collider };
     this.objects.set(collider.handle, object);
     return object;
@@ -91,10 +95,18 @@ class Physics {
     if (part.joint?.isValid()) this.world.removeImpulseJoint(part.joint, true);
   }
 
+  useCrater(object, enabled) {
+    const collider = object.collider;
+    const groups = collider.collisionGroups();
+    const next = (groups & ~GROUND_FILTER) | (enabled ? 0x0020 : 0x0010);
+    if (groups !== next) collider.setCollisionGroups(next);
+  }
+
   setFreeCollision(part) {
     const role = part.part.role;
     const small = role === 'gear' || role === 'seat' || role === 'canopy';
     part.collider.setCollisionGroups(small ? SHARD : FREE);
+    if (part.part.groundEntry) this.useCrater(part, true);
     if (small) part.body.enableCcd(false);
     part.collider.setFriction(role === 'engine' ? .84 : role === 'wing' ? .75 : role === 'gear' ? .91 : .53);
     part.collider.setRestitution(Math.min(part.collider.restitution(), role === 'engine' ? .08 : role === 'wing' ? .11 : .22));
