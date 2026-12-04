@@ -1,6 +1,7 @@
 import { BufferGeometry, DoubleSide, Euler, Float32BufferAttribute, MathUtils, Matrix4, Mesh, MeshStandardMaterial, Quaternion, Vector3 } from 'three';
 import { RAPIER, orientation, vec } from './physics.js';
 import { ShardPool } from './shards.js';
+import { CrushLattice } from './crushLattice.js';
 
 export const CRUMPLED_THRESHOLD = .5;
 
@@ -8,8 +9,6 @@ const { clamp, smoothstep } = MathUtils;
 const PANEL_COLORS = ['#a8a5a1', '#353f43', '#db9a53', '#496077'];
 const scratch = new Vector3();
 const side = new Vector3();
-const skinOffset = new Vector3();
-const patchOffset = new Vector3();
 const GROUND_PATCH_COUNT = 4;
 
 export function recordSkin(node) {
@@ -151,7 +150,7 @@ export function setBuckle(part, point, severity, { fold = false, normal } = {}) 
 }
 
 function groundPatch(part, center, axis, fold) {
-  let min = Infinity, max = -Infinity, front = Infinity, rear = -Infinity;
+  let min = Infinity, max = -Infinity;
   let cross = 0;
   const centerDepth = center.dot(axis);
   for (let i = 0; i < part.hullPoints.length; i += 3) {
@@ -159,25 +158,13 @@ function groundPatch(part, center, axis, fold) {
     const depth = scratch.dot(axis);
     min = Math.min(min, depth);
     max = Math.max(max, depth);
-    front = Math.min(front, scratch.z);
-    rear = Math.max(rear, scratch.z);
     cross = Math.max(cross, scratch.sub(center).addScaledVector(axis, centerDepth - depth).lengthSq());
   }
   const extent = Math.max(.2, max - min);
   const reach = Math.max(.18, Math.sqrt(cross));
-  const axial = part.role === 'body';
-  const connected = (item) => item?.attached && item.role === 'body' && item.physics.joint?.isValid();
-  const ownSeam = axial && connected(part) && part.parent?.role === 'body' ? -Math.sign(part.seamAxis?.z ?? 0) : 0;
-  const frontSeam = ownSeam < 0 || axial && part.children.some((item) => connected(item) && item.seamAxis?.z < 0);
-  const rearSeam = ownSeam > 0 || axial && part.children.some((item) => connected(item) && item.seamAxis?.z > 0);
   return {
     axis, center, extent, progress: 0, goal: 0, fold: fold ? 1 : 0, folding: fold,
     reach: Math.max(.25, reach * (fold ? .83 : .54)),
-    // Use the true local contact when a belly or side strike falls short of the support extremum.
-    depth: clamp(centerDepth, min + extent * .25, max),
-    depthRange: extent * (fold ? .84 : .57),
-    frontSeam: frontSeam ? front : undefined, rearSeam: rearSeam ? rear : undefined,
-    seamWidth: clamp((rear - front) * .13, .18, 1.85),
   };
 }
 
@@ -190,7 +177,8 @@ export function setGroundBuckle(part, point, severity, { normal, fold = false } 
   const axis = normal ? outward.multiplyScalar(.37).addScaledVector(normal.clone().applyQuaternion(inverse), -.63) : outward;
   if (axis.lengthSq() < .01) axis.set(0, -.4, -.91);
   axis.normalize();
-  const state = part.groundDeformation ??= { legacy: part.crush, patches: [], change: 0, hullChange: 0, drawChange: 0 };
+  const state = part.groundDeformation ??= { legacy: part.crush, patches: [], change: 0,
+    hullChange: 0, drawChange: 0, relax: 0, cage: new CrushLattice(part) };
   let patch, score = Infinity;
   for (const candidate of state.patches) {
     const distance = candidate.center.distanceToSquared(center) / candidate.reach ** 2;
@@ -211,43 +199,17 @@ export function setGroundBuckle(part, point, severity, { normal, fold = false } 
   patch.goal = clamp(patch.goal + severity, 0, patch.folding ? 1 : .88);
 }
 
-function deformGround(point, patches, maxOffset) {
-  skinOffset.set(0, 0, 0);
-  for (const patch of patches) {
-    if (patch.progress < .002) continue;
-    const { axis, center, depth, depthRange, reach, extent, progress } = patch;
-    const projection = point.dot(axis);
-    const axial = clamp((projection - depth + depthRange) / depthRange, 0, 1);
-    if (!axial) continue;
-    patchOffset.copy(point).sub(center).addScaledVector(axis, center.dot(axis) - projection);
-    const cross = patchOffset.length() / reach;
-    const local = (1 - smoothstep(cross, .10, 1.22)) * smoothstep(axial, .05, 1);
-    if (!local) continue;
-    // Pin closed joins so moving skin does not pull away from its neighboring section.
-    const forward = patch.frontSeam === undefined ? 1 : smoothstep(point.z, patch.frontSeam + .012, patch.frontSeam + patch.seamWidth);
-    const aft = patch.rearSeam === undefined ? 1 : 1 - smoothstep(point.z, patch.rearSeam - patch.seamWidth, patch.rearSeam - .012);
-    const blend = local * progress * Math.min(forward, aft);
-    // Shortening is permanent. The lateral wrinkle adds a fold without pushing the contact tip forward.
-    const shorten = extent * blend * (.34 + patch.fold * .19) * (.36 + axial * .64);
-    skinOffset.addScaledVector(axis, -shorten);
-    const phase = axial * 22 + cross * 2.1 + point.z / Math.max(extent, 1) * 3.2;
-    const wrinkle = Math.sin(phase) * (.52 + .48 * Math.sin(phase * .51 + .8));
-    skinOffset.addScaledVector(patchOffset, blend * (.24 + patch.fold * .17) * (wrinkle - .18));
-  }
-  return point.add(skinOffset.clampLength(0, maxOffset));
-}
-
 function skinPoint(point, part, cant) {
   const state = part.groundDeformation;
   if (part.crushAxis) buckle(point, state ? state.legacy : part.crush, part.crushAxis,
     part.crushStart, part.crushLength, cant, part.collapseCrush);
-  return state ? deformGround(point, state.patches, part.role === 'body'
-    ? Math.max(part.size.y * .77, part.size.z * .27) : part.size.length() * .38) : point;
+  return state ? state.cage.deform(point) : point;
 }
 
 export function advanceBuckle(part, dt) {
   const ground = part.groundDeformation;
   if (ground) {
+    const before = ground.change;
     let peak = 0, sum = 0;
     for (const patch of ground.patches) {
       const gained = clamp(patch.goal - patch.progress, 0, dt * (2.18 + patch.fold * 1.27));
@@ -261,11 +223,40 @@ export function advanceBuckle(part, dt) {
     const legacy = clamp(part.crushTarget - ground.legacy, 0, dt * 3.15);
     ground.legacy += legacy;
     ground.change += legacy;
+    if (ground.change > before) ground.relax = 12;
+    if (ground.relax > 0) {
+      ground.relax--;
+      ground.cage.step(ground.patches);
+      ground.change += .014;
+    }
     part.crush = Math.max(part.crush, clamp(ground.legacy + peak + (sum - peak) * .17, 0, 1));
     return;
   }
   if (!part.crushAxis || part.crush >= part.crushTarget - .001) return;
   part.crush = Math.min(part.crushTarget, part.crush + dt * (part.collapseCrush ? 6.2 : 2.25 + part.crushTarget * 2.2));
+}
+
+export function openCrushSkin(part) {
+  const cage = part.groundDeformation?.cage;
+  if (!cage) return;
+  const faces = new Vector3();
+  const location = new Vector3();
+  for (const { mesh, rest, transform } of part.skin) {
+    const index = mesh.geometry.index;
+    if (!index || !mesh.name.includes('pressure_shell')) continue;
+    for (let i = 0; i < index.count; i += 3) {
+      const a = index.getX(i), b = index.getX(i + 1), c = index.getX(i + 2);
+      if (a === b || (Math.sin(i * 1.659) + Math.cos(i * .247) < -.40)) continue;
+      location.fromBufferAttribute(rest, a).add(scratch.fromBufferAttribute(rest, b))
+        .add(scratch.fromBufferAttribute(rest, c)).multiplyScalar(1 / 3).applyMatrix4(transform);
+      faces.copy(location);
+      const offset = cage.deform(location).distanceTo(faces);
+      const threshold = Math.min(cage.size.x, cage.size.y, cage.size.z) * (cage.fractures ? .15 : .21);
+      if (offset < threshold) continue;
+      index.setX(i + 1, a); index.setX(i + 2, a);
+    }
+    index.needsUpdate = true;
+  }
 }
 
 export function hasBuckleHullUpdate(part) {

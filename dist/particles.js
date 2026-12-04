@@ -1,7 +1,8 @@
 import {
   Color, CustomBlending, DynamicDrawUsage, InstancedBufferAttribute,
-  InstancedBufferGeometry, Mesh, OneFactor, OneMinusSrcAlphaFactor, PlaneGeometry, ShaderMaterial, Vector3,
+  InstancedBufferGeometry, Mesh, OneFactor, OneMinusSrcAlphaFactor, PlaneGeometry, NodeMaterial, Vector3,
 } from 'three';
+import { attribute, cameraProjectionMatrix, cameraViewMatrix, float, mix, positionGeometry, smoothstep, uv, varying, vec2, vec4 } from 'three/tsl';
 
 const UP = new Vector3(0, 1, 0);
 const palette = Object.fromEntries(Object.entries({
@@ -32,42 +33,34 @@ function batch(scene, capacity) {
   }
   geometry.instanceCount = 0;
   // Premultiplied alpha lets hot particles add light and smoke absorb it in the same draw.
-  const material = new ShaderMaterial({
-    transparent: true, depthWrite: false, blending: CustomBlending,
-    blendSrc: OneFactor, blendDst: OneMinusSrcAlphaFactor,
-    vertexShader: `
-      attribute vec3 center; attribute vec3 plumeColor; attribute vec4 plume;
-      varying vec2 vuv; varying vec3 rgb; varying vec3 data;
-      void main() {
-        vuv=uv; rgb=plumeColor; data=plume.yzw;
-        float s=sin(plume.z), c=cos(plume.z);
-        vec2 offset=mat2(c,-s,s,c)*position.xy*plume.x;
-        vec4 pivot=viewMatrix*vec4(center,1.);
-        gl_Position=projectionMatrix*vec4(pivot.xy+offset,pivot.zw);
-      }`,
-    fragmentShader: `
-      varying vec2 vuv; varying vec3 rgb; varying vec3 data;
-      void main() {
-        vec2 q=vuv*2.-1.;
-        float edge=dot(q,q);
-        if (edge >= 1.) discard;
-        float seed=fract(abs(data.z))*6.283;
-        float edgeNoise=sin(q.x*8.+seed)*sin(q.y*7.-seed);
-        float soft=1.-smoothstep(.03,.99,edge);
-        if (abs(data.z)>1.) {
-          vec2 side=vec2(cos(seed),sin(seed))*.28;
-          float lobes=min(length(q-side),length(q+side)*1.14);
-          soft=1.-smoothstep(.32,.82,lobes+edgeNoise*.07);
-          soft*=1.-smoothstep(.73,1.,edge);
-        }
-        float opacity=soft*smoothstep(.02,.65,soft+edgeNoise*.24)*data.x;
-        gl_FragColor=vec4(rgb*(.85+.15*edgeNoise+.07*q.y),opacity);
-        #include <tonemapping_fragment>
-        #include <colorspace_fragment>
-        gl_FragColor.rgb *= opacity;
-        if (data.z < 0.) gl_FragColor.a = 0.;
-      }`,
-  });
+  const material = new NodeMaterial();
+  material.transparent = true;
+  material.depthWrite = false;
+  material.blending = CustomBlending;
+  material.blendSrc = OneFactor;
+  material.blendDst = OneMinusSrcAlphaFactor;
+  const plume = attribute('plume', 'vec4');
+  const data = varying(plume.yzw);
+  const pigment = varying(attribute('plumeColor', 'vec3'));
+  const turn = plume.z;
+  const corner = positionGeometry.xy;
+  const rotated = vec2(corner.x.mul(turn.cos()).add(corner.y.mul(turn.sin())),
+    corner.y.mul(turn.cos()).sub(corner.x.mul(turn.sin())));
+  const view = cameraViewMatrix.mul(vec4(attribute('center', 'vec3'), 1));
+  material.vertexNode = cameraProjectionMatrix.mul(vec4(view.xy.add(rotated.mul(plume.x)), view.zw));
+  const p = uv().mul(2).sub(1);
+  const edge = p.dot(p);
+  const seed = data.z.abs().fract().mul(6.283);
+  const waves = p.x.mul(8).add(seed).sin().mul(p.y.mul(7).sub(seed).sin());
+  const lobe = vec2(seed.cos(), seed.sin()).mul(.28);
+  const lobes = p.sub(lobe).length().min(p.add(lobe).length().mul(1.14));
+  const round = float(1).sub(smoothstep(.03, .99, edge));
+  const rolling = float(1).sub(smoothstep(.32, .82, lobes.add(waves.mul(.07))))
+    .mul(float(1).sub(smoothstep(.73, 1, edge)));
+  const soft = mix(round, rolling, data.z.abs().greaterThan(1).select(1, 0));
+  const opacity = soft.mul(smoothstep(.02, .65, soft.add(waves.mul(.24))), data.x);
+  material.fragmentNode = vec4(pigment.mul(float(.85).add(waves.mul(.15), p.y.mul(.07)), opacity),
+    data.z.lessThan(0).select(0, opacity));
   const mesh = new Mesh(geometry, material);
   mesh.frustumCulled = false;
   mesh.renderOrder = 4;

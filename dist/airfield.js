@@ -1,6 +1,6 @@
 import {
   BufferAttribute, BufferGeometry, CanvasTexture, CatmullRomCurve3, CylinderGeometry,
-  Mesh, MeshBasicMaterial, MeshStandardMaterial, PlaneGeometry, SRGBColorSpace, Vector3,
+  Mesh, MeshBasicNodeMaterial, MeshStandardNodeMaterial, PlaneGeometry, SRGBColorSpace, Vector3,
 } from 'three';
 export const FIELD_LEVEL = 7;
 const PAVE = FIELD_LEVEL + .07;
@@ -118,7 +118,7 @@ function airportPavement(env, seed, links, markings) {
   const texture = new CanvasTexture(atlas);
   texture.colorSpace = SRGBColorSpace;
   texture.anisotropy = env.lowQuality ? 2 : 8;
-  const material = new MeshStandardMaterial({ map: texture, alphaTest: .38, roughness: .87,
+  const material = new MeshStandardNodeMaterial({ map: texture, alphaTest: .38, roughness: .87,
     polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2 });
   env.prepareMaterial(material);
   env.crater.mask(material);
@@ -147,7 +147,7 @@ function label(env, text, x, z, width, height, turn, color) {
   ctx.fillText(text, 128, 130);
   const texture = new CanvasTexture(art);
   texture.colorSpace = SRGBColorSpace;
-  const deck = new Mesh(new PlaneGeometry(width, height), new MeshBasicMaterial({
+  const deck = new Mesh(new PlaneGeometry(width, height), new MeshBasicNodeMaterial({
     map: texture, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2,
   }));
   env.crater.mask(deck.material);

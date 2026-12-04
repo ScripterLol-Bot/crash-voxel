@@ -6,7 +6,7 @@ import { resolveCrashLoad, transmitCrashLoad } from './crashLoads.js';
 import { GroundImpact } from './groundImpact.js';
 import { GRAVITY, RAPIER, orientation, vec } from './physics.js';
 import { CRUMPLED_THRESHOLD, AirframeDebris, advanceBuckle, buckleCollider, drawBuckle, hasBuckleDrawUpdate,
-  hasBuckleHullUpdate, openSeam, recordSkin, seamMaterial, setBuckle, setGroundBuckle, tornSeam } from './airframeDamage.js';
+  hasBuckleHullUpdate, openCrushSkin, openSeam, recordSkin, seamMaterial, setBuckle, setGroundBuckle, tornSeam } from './airframeDamage.js';
 
 const { clamp, damp } = MathUtils;
 const FORWARD = new Vector3(0, 0, -1);
@@ -280,13 +280,14 @@ class Aircraft {
     }
   }
 
-  detach(part, failure, time) {
+  detach(part, failure, time, groundTear = false) {
     if (part === this.root || !part.physics.joint?.isValid()) return;
     this.physics.release(part.physics);
     const disown = (item) => {
       if (!item.attached) return;
       item.attached = false;
-      this.physics.setFreeCollision(item.physics);
+      this.physics.setFreeCollision(item.physics, groundTear);
+      if (groundTear) item.separatingUntil = time + .12;
       if (item.role === 'gear') item.physics.collider.setSensor(false);
       for (const child of item.children) disown(child);
     };
@@ -466,11 +467,12 @@ class Aircraft {
       strain.localNormal = normal.clone().applyQuaternion(inverse);
     }
     strain.load = Math.min(2.7, strain.load + lost / resistance);
+    if (direct) strain.directLoad = (strain.directLoad ?? 0) + lost / resistance;
     part.health = Math.max(.08, part.health - lost * (direct ? .52 : .27) / resistance);
     if (part.seamAxis && !part.yield && part.physics.joint?.isValid() && strain.load > .16) {
       const rotation = orientation(part.physics.body);
       if (Math.abs(part.seamAxis.clone().applyQuaternion(rotation).dot(normal)) > .47) {
-        const travel = Math.min(part.seamTravel, part.size.y * .68);
+        const travel = Math.min(part.seamTravel, part.size.y * (part.id === 'nose' ? .57 : .29));
         const joint = this.physics.yieldSeam(part.parent.physics, part.physics, part.parentAnchor,
           part.jointAnchor, part.seamAxis, travel);
         part.yield = { joint, max: .025, since: time, travel };
@@ -494,13 +496,13 @@ class Aircraft {
         const distance = axis.length();
         const alignment = Math.max(0, axis.normalize().dot(normal));
         const fuselages = leg.part.role === 'body' && next.role === 'body';
-        const transmitted = leg.amount * (fuselages ? .35 + alignment * .42 : .16 + alignment * .27);
+        const transmitted = leg.amount * (fuselages ? .39 + alignment * .38 : .17 + alignment * .29);
         if (transmitted < .016) continue;
         visited.add(next);
         const at = leg.time + clamp(distance / (this.spec.length * 1.24), .055, .24);
         const inverse = orientation(next.physics.body).invert();
         const local = a.lerp(b, .60).sub(vec(next.physics.body.translation())).applyQuaternion(inverse);
-        (next.groundLoads ??= []).push({ at, seam, local, normal, pulse: transmitted });
+        (next.groundLoads ??= []).push({ at, local, normal, pulse: transmitted });
         path.push({ part: next, amount: transmitted, time: at });
       }
     }
@@ -526,15 +528,16 @@ class Aircraft {
       part.sheds++;
     }
     const primary = part.role === 'body';
-    const tearLoad = primary ? (part.id === 'nose' ? .58 : .72) : .51;
+    const tearLoad = primary ? (part.id === 'nose' ? .49 : .65) : part.role === 'wing' && strain.directLoad > .14 ? .33 : .51;
     const yielding = part.yield && part.yield.max < -(part.yield.travel ?? part.seamTravel) * .41;
     const torn = strain.load > tearLoad || (yielding && strain.load > tearLoad * .63);
-    if (part.torn !== undefined || strain.shape < (primary ? .48 : .37) || part.crush < (primary ? .32 : .24) || !torn) return;
+    if (part.torn !== undefined || strain.shape < (primary ? .43 : .37) || part.crush < (primary ? .30 : .24) || !torn) return;
     const velocity = vec(body.linvel());
     part.torn = time;
-    if (part !== this.root) this.detach(part, undefined, time);
+    if (part !== this.root) this.detach(part, undefined, time, true);
     else this.onEvent?.({ type: 'crushed', section: part.name, time });
     part.tear?.forEach(openSeam);
+    if (primary) openCrushSkin(part);
     const crater = entry?.crater;
     this.debris.scatter(part, position, surfaceNormal, velocity, time, crater, true, true, terrain);
     this.effects.fragmentCloud(crease, surfaceNormal, velocity, Math.min(1.25, part.size.length() * .075), true);
@@ -545,7 +548,7 @@ class Aircraft {
       if (crater?.contains(fire)) crater.placeOnSurface(fire, .48);
       this.effects.wreckFire(fire, this.spec.radius * .48 + entry.strength, time);
       entry.fires++;
-      if (entry.burstAt === undefined) {
+      if (entry.burstAt === undefined || (part.fuel > .5 && time - entry.burstAt > .28)) {
         entry.burstAt = time;
         this.effects.groundFlare(fire, strain.normal, velocity, entry.strength);
         this.onEvent?.({ type: 'ground-explosion', section: part.name, time });
@@ -685,6 +688,10 @@ class Aircraft {
     const crater = entry?.crater;
     for (const part of this.parts) {
       if (part.retired) continue;
+      if (part.separatingUntil !== undefined && time >= part.separatingUntil) {
+        part.separatingUntil = undefined;
+        this.physics.setFreeCollision(part.physics);
+      }
       if (crater && part.groundEntry) {
         this.physics.useCrater(part.physics, crater.contains(part.physics.body.translation(), 1.05));
       }
@@ -698,7 +705,7 @@ class Aircraft {
         let remaining = 0;
         for (const pulse of part.groundLoads) {
           if (pulse.at > time) part.groundLoads[remaining++] = pulse;
-          else if (pulse.seam.physics.joint?.isValid()) {
+          else {
             const body = part.physics.body;
             const point = pulse.local.clone().applyQuaternion(orientation(body)).add(vec(body.translation()));
             this.recordGroundLoad(part, { ...pulse, point }, time);

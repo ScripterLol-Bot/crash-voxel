@@ -1,12 +1,9 @@
 import * as T from 'three';
-import { CSM } from 'three/addons/csm/CSM.js';
-import { Sky } from 'three/addons/objects/Sky.js';
+import { CSMShadowNode } from 'three/addons/csm/CSMShadowNode.js';
+import { SkyMesh } from 'three/addons/objects/SkyMesh.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
-import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
-import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
-import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
-import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { uniform } from 'three/tsl';
+import { cloudMaterial, flightPost } from './renderNodes.js';
 import { createPhysics, GRAVITY, orientation, RAPIER, STEP, vec } from './physics.js';
 import { Aerodynamics } from './aerodynamics.js';
 import { loadAircraft } from './aircraft.js';
@@ -27,47 +24,6 @@ const RIGHT = new T.Vector3(1, 0, 0);
 const Z = new T.Vector3(0, 0, 1);
 const CAMERAS = ['Chase', 'Cinematic', 'Cockpit', 'Orbit'];
 
-const optics = {
-  uniforms: { tDiffuse: { value: null }, drift: { value: new T.Vector2() } },
-  vertexShader: `varying vec2 coords; void main(){coords=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
-  fragmentShader: `
-    uniform sampler2D tDiffuse; uniform vec2 drift; varying vec2 coords;
-    void main(){
-      vec3 result=texture2D(tDiffuse,coords).rgb*.58;
-      result+=texture2D(tDiffuse,coords-drift*.45).rgb*.25;
-      result+=texture2D(tDiffuse,coords-drift).rgb*.17;
-      vec2 p=coords-.5;
-      result*=1.-.19*smoothstep(.18,.72,length(p*vec2(1.,.91)));
-      gl_FragColor=vec4(result,1.);
-    }`,
-};
-
-const cloudFragment = `
-  uniform float seed; uniform float clock; uniform vec3 warm; uniform vec3 shade;
-  varying vec2 coords;
-  float h(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
-  float n(vec2 p){
-    vec2 i=floor(p), f=fract(p); f=f*f*(3.-2.*f);
-    return mix(mix(h(i),h(i+vec2(1.,0.)),f.x),mix(h(i+vec2(0.,1.)),h(i+vec2(1.,1.)),f.x),f.y);
-  }
-  float cloud(vec2 p){
-    float f=.56*n(p); p=p*2.1+vec2(17.1,42.0);
-    f+=.26*n(p); p=p*2.0+23.15;
-    f+=.13*n(p); p=p*2.06+1.67;
-    return f+.05*n(p);
-  }
-  void main(){
-    vec2 uv=coords; vec2 p=uv*2.-1.;
-    vec2 noise=vec2(uv.x*5.1,uv.y*3.1) + vec2(seed*19.2+clock*.003, seed*3.7);
-    float f=cloud(noise);
-    float bowl=1.-smoothstep(.17,1.03,length(p*vec2(.95,1.02)));
-    float alpha=smoothstep(.40,.70,f+bowl*.31)*bowl*.82;
-    vec3 color=mix(shade,warm,smoothstep(.08,.83,uv.y+f*.26));
-    gl_FragColor=vec4(color,alpha);
-    #include <tonemapping_fragment>
-    #include <colorspace_fragment>
-  }`;
-
 function lighting(scene, camera, renderer, mode, map, lowQuality) {
   const color = new T.Color(mode === 'dusk' ? '#ffd0a9' : mode === 'day' ? '#fff5dd' : '#ffd2a0');
   const elevation = mode === 'day' ? .89 : mode === 'dusk' ? .085 : .31;
@@ -82,14 +38,13 @@ function lighting(scene, camera, renderer, mode, map, lowQuality) {
     scene.add(sunlight);
     return { sun };
   }
-  const sky = new Sky();
+  const sky = new SkyMesh();
   sky.scale.setScalar(48500);
-  Object.assign(sky.material.uniforms.turbidity, { value: mode === 'day' ? 4 : 7 });
-  sky.material.uniforms.rayleigh.value = mode === 'dusk' ? 1.85 : 2.45;
-  sky.material.uniforms.mieCoefficient.value = .0094;
-  sky.material.uniforms.mieDirectionalG.value = .79;
-  sky.material.uniforms.sunPosition.value.copy(sun);
-  sky.material.fragmentShader = sky.material.fragmentShader.replace('vec4( retColor, 1.0 )', 'vec4( min( retColor * 0.74, vec3( 4.0 ) ), 1.0 )');
+  sky.turbidity.value = mode === 'day' ? 4 : 7;
+  sky.rayleigh.value = mode === 'dusk' ? 1.85 : 2.45;
+  sky.mieCoefficient.value = .0094;
+  sky.mieDirectionalG.value = .79;
+  sky.sunPosition.value.copy(sun);
   scene.add(sky);
   const room = new RoomEnvironment();
   const generator = new T.PMREMGenerator(renderer);
@@ -98,15 +53,26 @@ function lighting(scene, camera, renderer, mode, map, lowQuality) {
   generator.dispose();
   scene.environment = reflections.texture;
   scene.environmentIntensity = mode === 'dusk' ? .58 : .77;
-  const shadows = new CSM({
-    camera, parent: scene, maxFar: 4300, cascades: 4, mode: 'practical', shadowMapSize: 2048,
-    lightDirection: sun.clone().negate(), lightIntensity: mode === 'dusk' ? 1.3 : 2.3, shadowBias: -.000003,
-  });
-  shadows.fade = true;
-  for (const light of shadows.lights) {
-    light.color.copy(color);
-    light.shadow.normalBias = .35;
+  const sunlight = new T.DirectionalLight(color, mode === 'dusk' ? 1.3 : 2.3);
+  sunlight.position.copy(sun).multiplyScalar(250);
+  sunlight.castShadow = true;
+  sunlight.shadow.mapSize.set(1536, 1536);
+  sunlight.shadow.camera.near = .5;
+  sunlight.shadow.camera.far = 8700;
+  sunlight.shadow.bias = -.000003;
+  sunlight.shadow.normalBias = .35;
+  const city = map === 'city' || map === 'jaya';
+  const shadows = city ? null : new CSMShadowNode(sunlight, { maxFar: 4300, cascades: 3, mode: 'practical' });
+  if (shadows) {
+    shadows.fade = true;
+    sunlight.shadow.shadowNode = shadows;
+  } else {
+    Object.assign(sunlight.shadow.camera, { left: -720, right: 720, top: 720, bottom: -720, far: 2400 });
+    sunlight.shadow.camera.updateProjectionMatrix();
   }
+  scene.add(sunlight, sunlight.target);
+  const shadowTarget = new T.Vector3(Infinity, Infinity, Infinity);
+  const cloudClock = uniform(0);
   const cloudGeometry = new T.PlaneGeometry(1, 1);
   const clouds = [];
   for (let layer = 0; layer < 2; layer++) {
@@ -116,13 +82,7 @@ function lighting(scene, camera, renderer, mode, map, lowQuality) {
         const value = Math.sin(seed * 1.71 + offset * 5.66) * 45718.12;
         return value - Math.floor(value);
       };
-      const material = new T.ShaderMaterial({
-        transparent: true, depthWrite: false, toneMapped: true,
-        uniforms: { seed: { value: rand(5) }, clock: { value: 0 },
-          warm: { value: new T.Color(mode === 'dusk' ? '#b5a6a6' : '#f3e6df') },
-          shade: { value: new T.Color(mode === 'dusk' ? '#605d76' : '#8e9cb2') } },
-        vertexShader: optics.vertexShader, fragmentShader: cloudFragment,
-      });
+      const material = cloudMaterial(rand(5), cloudClock, mode === 'dusk');
       const cloud = new T.Mesh(cloudGeometry, material);
       cloud.position.set((rand(0) - .5) * 18000, 1150 + layer * 1120 + rand(1) * 400, (rand(2) - .53) * 18000);
       cloud.scale.set(650 + rand(3) * 1400, 185 + rand(4) * 480, 1);
@@ -134,10 +94,14 @@ function lighting(scene, camera, renderer, mode, map, lowQuality) {
   return {
     sun, shadows, reflections,
     update(time) {
-      shadows.update();
+      cloudClock.value = time;
+      if (city && shadowTarget.distanceToSquared(camera.position) > 72 ** 2) {
+        shadowTarget.set(Math.round(camera.position.x / 64) * 64, camera.position.y - 65, Math.round(camera.position.z / 64) * 64);
+        sunlight.target.position.copy(shadowTarget);
+        sunlight.position.copy(shadowTarget).addScaledVector(sun, 1150);
+      }
       for (const cloud of clouds) {
         cloud.quaternion.copy(camera.quaternion);
-        cloud.material.uniforms.clock.value = time;
       }
     },
   };
@@ -146,7 +110,6 @@ function lighting(scene, camera, renderer, mode, map, lowQuality) {
 function destroyScene(sortie) {
   if (!sortie) return;
   const { scene, physics, light } = sortie;
-  light?.shadows?.remove();
   light?.shadows?.dispose();
   light?.reflections?.dispose();
   if (scene) {
@@ -188,9 +151,14 @@ export async function startSimulation({ aircraft, map, options, context, returnT
   const canvas = get('surface');
   const flight = get('flight');
   const lowQuality = options.quality === 'low';
-  const gl = canvas.getContext('webgl2', { alpha: false, antialias: false, powerPreference: 'high-performance' });
-  if (!gl) throw new Error('WebGL 2 is unavailable in this browser.');
-  const renderer = new T.WebGLRenderer({ canvas, context: gl });
+  const renderer = new T.WebGPURenderer({ canvas, antialias: !lowQuality, powerPreference: 'high-performance' });
+  try {
+    await renderer.init();
+  } catch (error) {
+    renderer.dispose();
+    throw error;
+  }
+  canvas.dataset.graphicsBackend = renderer.backend.isWebGPUBackend ? 'WebGPU' : 'WebGL 2 compatibility';
   renderer.setClearColor(0x7c90a6);
   renderer.outputColorSpace = T.SRGBColorSpace;
   renderer.toneMapping = T.ACESFilmicToneMapping;
@@ -198,15 +166,7 @@ export async function startSimulation({ aircraft, map, options, context, returnT
   renderer.shadowMap.enabled = !lowQuality;
   renderer.shadowMap.type = T.PCFShadowMap;
   const camera = new T.PerspectiveCamera(59, 1, .28, lowQuality ? 15500 : 42500);
-  const composer = lowQuality ? null : new EffectComposer(renderer);
-  let renderPass, lens;
-  const postEffects = [];
-  if (composer) {
-    renderPass = new RenderPass(new T.Scene(), camera);
-    lens = new ShaderPass(optics);
-    postEffects.push(new UnrealBloomPass(new T.Vector2(1, 1), .31, .27, 1.35), lens, new OutputPass());
-    for (const pass of [renderPass, ...postEffects]) composer.addPass(pass);
-  }
+  let post;
   const audio = new FlightAudio(context, aircraft);
   const touchDevice = window.matchMedia('(pointer: coarse)').matches;
   const maxSteps = touchDevice ? 4 : 6;
@@ -214,7 +174,7 @@ export async function startSimulation({ aircraft, map, options, context, returnT
   const contactVelocity = new T.Vector3();
   const otherVelocity = new T.Vector3();
   const events = new AbortController();
-  let sortie, stopped, building, frame, requested;
+  let sortie, stopped, building, frame, requested, renderPending;
   let lastFrame = 0, accumulated = 0, t = 0, load = 1, hudTimer = 0, cameraMode = 0, shake = 0;
   let paused = false, slow = false, automatic = 0, tracking, oldVelocity, impactLocation, impactCamera;
   let breachFace, focusThrough;
@@ -250,11 +210,9 @@ export async function startSimulation({ aircraft, map, options, context, returnT
     const pixelRatio = lowQuality ? .67 : Math.min(window.devicePixelRatio || 1, touchDevice ? 1.25 : 1.75);
     renderer.setPixelRatio(pixelRatio);
     renderer.setSize(width, height, false);
-    composer?.setPixelRatio(pixelRatio);
-    composer?.setSize(width, height);
     camera.aspect = width / height;
     camera.updateProjectionMatrix();
-    sortie?.light.shadows?.updateFrustums();
+    if (sortie?.light.shadows?.camera) sortie.light.shadows.updateFrustums();
   }
 
   function majorImpact(position, strength, details) {
@@ -290,7 +248,7 @@ export async function startSimulation({ aircraft, map, options, context, returnT
       try {
         next.physics = await createPhysics();
         next.light = lighting(scene, camera, renderer, options.sun, map.id, lowQuality);
-        const prepareMaterial = (material) => next.light.shadows?.setupMaterial(material);
+        const prepareMaterial = () => {};
         next.effects = new FlightParticles(scene, audio, majorImpact, lowQuality);
         const kit = await loadSceneryKit(prepareMaterial);
         next.environment = new Environment({ map: map.id, scene, physics: next.physics,
@@ -313,7 +271,8 @@ export async function startSimulation({ aircraft, map, options, context, returnT
       if (failureDialog.open) failureDialog.close();
       updateFailures();
       displayParts(sortie.craft);
-      if (renderPass) renderPass.scene = scene;
+      post?.dispose();
+      post = lowQuality ? null : flightPost(renderer, scene, camera);
       t = hudTimer = accumulated = shake = automatic = 0;
       load = 1;
       oldVelocity = impactLocation = impactCamera = breachFace = undefined;
@@ -337,7 +296,7 @@ export async function startSimulation({ aircraft, map, options, context, returnT
     get('attitude').hidden = index === 1 || index === 3;
     camera.fov = index === 2 ? 67 : index === 1 ? 47 : 59;
     camera.updateProjectionMatrix();
-    sortie?.light.shadows?.updateFrustums();
+    if (sortie?.light.shadows?.camera) sortie.light.shadows.updateFrustums();
     cameraReady = false;
   }
 
@@ -539,9 +498,9 @@ export async function startSimulation({ aircraft, map, options, context, returnT
     camera.lookAt(aim);
     const direction = camera.getWorldDirection(new T.Vector3());
     const cameraDelta = cameraReady ? direction.distanceTo(previousDirection) : 0;
-    lens?.uniforms.drift.value.set(clamp((direction.x - previousDirection.x) * .078, -.013, .013),
+    post?.drift.value.set(clamp((direction.x - previousDirection.x) * .078, -.013, .013),
       clamp((direction.y - previousDirection.y) * .098, -.013, .013));
-    if (!cameraDelta) lens?.uniforms.drift.value.set(0, 0);
+    if (!cameraDelta) post?.drift.value.set(0, 0);
     previousDirection.copy(direction);
     cameraReady = true;
     shake *= Math.exp(-dt * 2.3);
@@ -631,8 +590,17 @@ export async function startSimulation({ aircraft, map, options, context, returnT
     audio.flushImpacts();
     report.tick(t);
     updateHud(dt, command);
-    if (composer) composer.render();
-    else renderer.render(sortie.scene, camera);
+    if (!renderPending) {
+      if (post) post.process.render();
+      else renderer.render(sortie.scene, camera);
+      const queue = renderer.backend.device?.queue;
+      if (queue) {
+        // Keep large city scenes from queuing frames faster than the GPU can draw them.
+        renderPending = queue.onSubmittedWorkDone();
+        const complete = () => { renderPending = undefined; };
+        renderPending.then(complete, complete);
+      }
+    }
     frame = requestAnimationFrame(loop);
   }
 
@@ -646,8 +614,7 @@ export async function startSimulation({ aircraft, map, options, context, returnT
     control.dispose();
     audio.dispose();
     destroyScene(sortie);
-    for (const pass of postEffects) pass.dispose();
-    composer?.dispose();
+    post?.dispose();
     renderer.dispose();
   }
 

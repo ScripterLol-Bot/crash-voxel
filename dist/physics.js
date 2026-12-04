@@ -141,12 +141,12 @@ class Physics {
     object.collider.setRestitutionCombineRule(RAPIER.CoefficientCombineRule.Min);
   }
 
-  setFreeCollision(part) {
+  setFreeCollision(part, separateFromAirframe = false) {
     const role = part.part.role;
     const small = role === 'gear' || role === 'seat' || role === 'canopy';
     const active = part.compliantGround !== undefined;
     const crater = ((part.compliantGround ?? part.collider.collisionGroups()) & CRATER_FILTER) !== 0;
-    const filter = small ? SHARD : FREE;
+    const filter = small || separateFromAirframe ? SHARD : FREE;
     part.collider.setCollisionGroups(active ? filter & ~GROUND_FILTER : filter);
     if (part.part.towerSweep) this.sweepTower(part, true);
     if (part.part.groundEntry || active) this.useCrater(part, crater);
@@ -207,6 +207,7 @@ class Physics {
       }
       contacts.push({ a, b, impulse, normalImpulse: normalImpulse > 0 ? Math.min(impulse, normalImpulse) : undefined, normal, point });
     });
+    if (ground?.craft.groundEntry) this.groundCrush.dissipateWreckRebound(contacts);
     for (const contact of contacts) onContact(contact);
   }
 

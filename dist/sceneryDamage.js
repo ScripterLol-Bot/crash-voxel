@@ -1,7 +1,7 @@
-import { BoxGeometry, CanvasTexture, Color, MathUtils, Mesh, MeshStandardMaterial, RepeatWrapping, SRGBColorSpace, Quaternion, Vector3 } from 'three';
+import { BoxGeometry, CanvasTexture, Color, MathUtils, Mesh, MeshStandardNodeMaterial, RepeatWrapping, SRGBColorSpace, Quaternion, Vector3 } from 'three';
 import { ShardPool } from './shards.js';
 import { RAPIER } from './physics.js';
-import { TowerBatches, repeatInstancedFacade } from './towerBatches.js';
+import { TowerBatches } from './towerBatches.js';
 import { TowerBreach } from './towerBreach.js';
 
 const { clamp } = MathUtils;
@@ -68,12 +68,11 @@ export class SceneryDamage {
       atlas.colorSpace = SRGBColorSpace;
       atlas.wrapS = atlas.wrapT = RepeatWrapping;
       atlas.anisotropy = this.world.lowQuality ? 1 : 4;
-      const material = new MeshStandardMaterial({ color: new Color(section.color).lerp(new Color('#dce1dd'), .58),
+      const material = new MeshStandardNodeMaterial({ color: new Color(section.color).lerp(new Color('#dce1dd'), .58),
         roughness: .31, metalness: .60, map: atlas,
         emissiveMap: this.world.lowQuality ? null : atlas,
         emissive: new Color('#a99b86'), emissiveIntensity: this.world.lowQuality ? .036 : .17 });
       this.world.prepareMaterial(material);
-      repeatInstancedFacade(material);
       this.materials.set(key, material);
     }
     section.facadeMaterial = this.materials.get(key);

@@ -1,14 +1,16 @@
 import {
   BoxGeometry, BufferAttribute, BufferGeometry, Color, CylinderGeometry, DataTexture, IcosahedronGeometry,
-  MathUtils, Mesh, MeshStandardMaterial,
+  MathUtils, Mesh, MeshStandardNodeMaterial,
   LinearMipmapLinearFilter, PlaneGeometry, Quaternion, RepeatWrapping, RGBAFormat,
-  ShaderMaterial, SRGBColorSpace, Vector3,
+  SRGBColorSpace, Vector3,
 } from 'three';
 import { GRAVITY, RAPIER, orientation, vec } from './physics.js';
 import { FIELD_LEVEL, buildHarborAirport, ribbon } from './airfield.js';
 import { SceneryDamage } from './sceneryDamage.js';
 import { buildHarborScenery } from './harborScenery.js';
 import { GroundCrater } from './groundCrater.js';
+import { terrainColor, waterMaterial } from './renderNodes.js';
+import { uniform } from 'three/tsl';
 
 import { basinHeight, buildCinderBasin } from './cinderBasin.js';
 import { SceneryTiles, buildJayaHeights, cityCanal, populateScenery } from './sceneryDetails.js';
@@ -141,62 +143,6 @@ function terrainMaps() {
   return { map, bumpMap: make(relief) };
 }
 
-const waterShader = {
-  uniforms: { time: { value: 0 }, sun: { value: new Vector3(.6, .4, -.4).normalize() },
-    tint: { value: new Color('#236082') }, haze: { value: new Color('#b7c8cf') } },
-  vertexShader: `
-    uniform float time;
-    varying vec3 surfacePoint;
-    void main(){
-      vec4 p=modelMatrix*vec4(position,1.);
-      p.y += sin(p.x*.055+p.z*.025+time*1.65)*.54;
-      p.y += sin(p.z*.13-p.x*.021-time*2.6)*.18;
-      surfacePoint=p.xyz;
-      gl_Position=projectionMatrix*viewMatrix*p;
-    }`,
-  fragmentShader: `
-    uniform float time; uniform vec3 sun; uniform vec3 tint; uniform vec3 haze;
-    uniform vec4 craterCut; uniform vec4 craterDirection;
-    varying vec3 surfacePoint;
-    float waveHash(vec2 p){return fract(sin(dot(p,vec2(41.5,207.3)))*32421.751);}
-    float noise(vec2 p){
-      vec2 i=floor(p), f=fract(p); f=f*f*(3.-2.*f);
-      return mix(mix(waveHash(i),waveHash(i+vec2(1.,0.)),f.x),mix(waveHash(i+vec2(0.,1.)),waveHash(i+1.),f.x),f.y);
-    }
-    void main(){
-      vec3 p=surfacePoint;
-      if (craterCut.z > 0. && craterCut.w > 2.) {
-        vec2 d = (p.xz - craterCut.xy) / craterCut.z;
-        vec2 axis = craterDirection.xy;
-        vec2 local = vec2(dot(d, axis) / craterDirection.z, dot(d, vec2(-axis.y, axis.x)));
-        if (dot(local, local) < 1.) discard;
-      }
-      #ifdef LOW_QUALITY
-      vec3 eye=normalize(cameraPosition-p);
-      float fresnel=1.-max(0.,eye.y);
-      float ripple=cos(p.x*.16+p.z*.12+time*1.8)*sin(p.z*.28-time*1.4);
-      vec3 water=mix(tint*.8,vec3(.17,.32,.44),fresnel*fresnel*.66)+ripple*.018;
-      #else
-      float bands=noise(p.xz*.018+vec2(time*.06,0.));
-      float a=p.x*.073+p.z*.047+time*1.6+bands*4.2;
-      float b=p.z*.156-p.x*.069-time*2.1+bands*3.;
-      float c=p.x*.72+p.z*.37+time*3.2+noise(p.zx*.090)*3.;
-      float d=p.x*.35-p.z*.84-time*2.8;
-      vec3 n=normalize(vec3(-.051*cos(a)-.029*cos(c)-.013*cos(d),1.,-.038*cos(b)-.018*cos(c)+.043*cos(d)));
-      vec3 eye=normalize(cameraPosition-p);
-      float fresnel=pow(1.-max(0.,dot(n,eye)),4.0);
-      float highlight=pow(max(0.,dot(reflect(-sun,n),eye)),84.);
-      float wrinkles=.014*(bands-.5)+.012*sin(b)*sin(a*.88)+.011*(noise(p.xz*.16)-.5);
-      vec3 water=mix(tint*.80,vec3(.17,.32,.44),fresnel*.66)+wrinkles+highlight*vec3(1.34,.88,.53);
-      #endif
-      float distance=length(cameraPosition-p)*.000155;
-      water=mix(water,haze,1.-exp(-distance*distance));
-      gl_FragColor=vec4(water,1.);
-      #include <tonemapping_fragment>
-      #include <colorspace_fragment>
-    }`,
-};
-
 export const spawnFor = (map) => ({
   coast: new Vector3(-103, 228, 1830),
   city: new Vector3(-810, 365, 1800),
@@ -232,7 +178,7 @@ export class Environment {
   material(color, kind = 'concrete') {
     const key = kind + color;
     if (!this.materials.has(key)) {
-      const material = new MeshStandardMaterial({ color, roughness: .86 });
+      const material = new MeshStandardNodeMaterial({ color, roughness: .86 });
       if (kind === 'glass') {
         material.metalness = .56;
         material.roughness = .29;
@@ -285,25 +231,10 @@ export class Environment {
     terrain.setAttribute('uv', new BufferAttribute(uv, 2));
     terrain.setIndex(new BufferAttribute(renderTriangles ?? triangles, 1));
     terrain.computeVertexNormals();
-    const material = new MeshStandardMaterial({ vertexColors: true, roughness: .96,
+    const material = new MeshStandardNodeMaterial({ vertexColors: true, roughness: .96,
       ...(this.lowQuality ? {} : terrainMaps()) });
     this.prepareMaterial(material);
-    const csm = material.onBeforeCompile;
-    if (!this.lowQuality) material.onBeforeCompile = function (shader, renderer) {
-      csm.call(this, shader, renderer);
-      shader.vertexShader = 'varying vec3 terrainPos;\n' + shader.vertexShader.replace('#include <begin_vertex>',
-        '#include <begin_vertex>\n terrainPos = position;');
-      shader.fragmentShader = 'varying vec3 terrainPos;\n' + shader.fragmentShader.replace('#include <map_fragment>', `
-        #ifdef USE_MAP
-          vec3 slopes=pow(abs(normalize(cross(dFdx(terrainPos),dFdy(terrainPos)))),vec3(5.));
-          slopes /= max(.001, slopes.x+slopes.y+slopes.z);
-          vec3 t=terrainPos/152.;
-          vec4 surfaceTexel = texture2D(map,t.zy)*slopes.x + texture2D(map,t.xz)*slopes.y + texture2D(map,t.xy)*slopes.z;
-          diffuseColor *= surfaceTexel;
-        #endif
-      `);
-    };
-    if (!this.lowQuality) material.customProgramCacheKey = () => 'terrain-triplanar';
+    if (material.map) material.colorNode = terrainColor(material.map);
     this.crater.mask(material, true);
     material.bumpScale = this.map === 'alpine' ? .12 : .32;
     const ground = new Mesh(terrain, material);
@@ -318,12 +249,11 @@ export class Environment {
     const segments = this.lowQuality ? 36 : 185;
     const geometry = new PlaneGeometry(2 * HALF, 2 * HALF, segments, segments);
     geometry.rotateX(-Math.PI * .5);
-    const material = new ShaderMaterial(waterShader);
-    if (this.lowQuality) material.defines = { LOW_QUALITY: 1 };
-    material.uniforms = { time: { value: 0 }, sun: { value: this.sun.clone() },
-      craterCut: this.crater.cut, craterDirection: this.crater.direction,
-      tint: { value: new Color(this.map === 'city' ? '#2f5466' : '#2f7186') },
-      haze: { value: this.scene.fog?.color.clone() ?? new Color('#b7c8cf') } };
+    this.waterClock = uniform(0);
+    const material = waterMaterial(this.waterClock, this.sun,
+      new Color(this.map === 'city' ? '#2f5466' : '#2f7186'),
+      this.scene.fog?.color.clone() ?? new Color('#b7c8cf'), this.lowQuality);
+    this.crater.mask(material, 'water');
     const water = new Mesh(geometry, material);
     water.position.y = SEA;
     this.scene.add(water);
@@ -632,7 +562,7 @@ export class Environment {
 
   update(dt) {
     this.time += dt;
-    if (this.water) this.water.material.uniforms.time.value = this.time;
+    if (this.water) this.waterClock.value = this.time;
     this.damage.update(this.time);
   }
 

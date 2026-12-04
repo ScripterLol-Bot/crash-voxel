@@ -1,13 +1,14 @@
 import { BufferAttribute, BufferGeometry, Color, MathUtils, Mesh, MeshStandardMaterial, Raycaster, Vector4 } from 'three';
 import { RAPIER } from './physics.js';
+import { positionWorld, uniform, vec2 } from 'three/tsl';
 
 const { clamp, smoothstep } = MathUtils;
 
 export class GroundCrater {
   constructor(world) {
     this.world = world;
-    this.cut = { value: new Vector4() };
-    this.direction = { value: new Vector4(1, 0, 1, 0) };
+    this.cut = uniform(new Vector4());
+    this.direction = uniform(new Vector4(1, 0, 1, 0));
     this.surfaces = new WeakSet();
     this.probe = new Raycaster();
     this.probe.ray.direction.set(0, -1, 0);
@@ -16,30 +17,13 @@ export class GroundCrater {
   mask(material, terrain = false) {
     if (this.surfaces.has(material)) return;
     this.surfaces.add(material);
-    const compile = material.onBeforeCompile;
-    const cacheKey = material.customProgramCacheKey();
-    material.customProgramCacheKey = () => cacheKey + (terrain ? '-terrain-crater' : '-pavement-crater');
-    material.onBeforeCompile = (shader, renderer) => {
-      compile.call(material, shader, renderer);
-      shader.uniforms.craterCut = this.cut;
-      shader.uniforms.craterDirection = this.direction;
-      shader.vertexShader = 'varying vec3 craterWorldPoint;\n' + shader.vertexShader.replace('#include <project_vertex>', `
-        #include <project_vertex>
-        vec4 craterPoint = vec4(transformed, 1.);
-        #ifdef USE_INSTANCING
-          craterPoint = instanceMatrix * craterPoint;
-        #endif
-        craterWorldPoint = (modelMatrix * craterPoint).xyz;`);
-      shader.fragmentShader = `uniform vec4 craterCut; uniform vec4 craterDirection; varying vec3 craterWorldPoint;\n`
-        + shader.fragmentShader.replace('#include <clipping_planes_fragment>', `
-          #include <clipping_planes_fragment>
-          if (craterCut.z > 0. ${terrain ? '' : '&& abs(craterWorldPoint.y - craterCut.w) < 2.4'}) {
-            vec2 p = (craterWorldPoint.xz - craterCut.xy) / craterCut.z;
-            vec2 axis = craterDirection.xy;
-            vec2 local = vec2(dot(p, axis) / craterDirection.z, dot(p, vec2(-axis.y, axis.x)));
-            if (dot(local, local) < 1.) discard;
-          }`);
-    };
+    const distance = positionWorld.xz.sub(this.cut.xy).div(this.cut.z.max(.001));
+    const axis = this.direction.xy;
+    const local = vec2(distance.dot(axis).div(this.direction.z), distance.dot(vec2(axis.y.negate(), axis.x)));
+    let cut = this.cut.z.greaterThan(0).and(local.dot(local).lessThan(1));
+    if (terrain === 'water') cut = cut.and(this.cut.w.greaterThan(2));
+    else if (!terrain) cut = cut.and(positionWorld.y.sub(this.cut.w).abs().lessThan(2.4));
+    material.maskNode = cut.not();
   }
 
   excavate(point, velocity, airframeLength, strength, paved) {

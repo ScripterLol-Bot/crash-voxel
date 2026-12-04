@@ -1,4 +1,5 @@
-import { BoxGeometry, DynamicDrawUsage, InstancedMesh, Matrix4 } from 'three';
+import { BoxGeometry, DynamicDrawUsage, InstancedBufferAttribute, InstancedMesh, Matrix4, MeshStandardNodeMaterial } from 'three';
+import { attribute, normalLocal, texture, uniform, uv, varying, vec2, vec3, vec4 } from 'three/tsl';
 
 const BIN_SIZE = 570;
 
@@ -13,7 +14,7 @@ export class TowerBatches {
 
   addFloor(section) {
     const { x, z } = section.mesh.position;
-    const key = Math.floor(x / BIN_SIZE) + ':' + Math.floor(z / BIN_SIZE) + ':' + section.facadeMaterial.id;
+    const key = Math.floor(x / BIN_SIZE) + ':' + Math.floor(z / BIN_SIZE);
     if (!this.floors.has(key)) this.floors.set(key, []);
     this.floors.get(key).push(section);
   }
@@ -24,11 +25,18 @@ export class TowerBatches {
   }
 
   add(sections, material) {
-    const mesh = new InstancedMesh(this.geometry, material, sections.length);
+    const geometry = this.geometry.clone();
+    const extents = new InstancedBufferAttribute(new Float32Array(sections.length * 3), 3).setUsage(DynamicDrawUsage);
+    geometry.setAttribute('floorExtent', extents);
+    if (!this.facade) {
+      this.facade = new MeshStandardNodeMaterial({ map: material.map, roughness: material.roughness, metalness: material.metalness });
+      repeatInstancedFacade(this.facade, material);
+    }
+    const mesh = new InstancedMesh(geometry, this.facade, sections.length);
     mesh.name = 'Tower façades';
     mesh.instanceMatrix.setUsage(DynamicDrawUsage);
     mesh.castShadow = mesh.receiveShadow = true;
-    const batch = { mesh, sections: sections.slice() };
+    const batch = { mesh, extents, sections: sections.slice() };
     for (let i = 0; i < sections.length; i++) {
       const section = sections[i];
       this.scene.remove(section.mesh);
@@ -36,7 +44,10 @@ export class TowerBatches {
       section.instance = { batch, index: i };
       this.matrix.makeScale(...section.size).setPosition(section.mesh.position);
       mesh.setMatrixAt(i, this.matrix);
+      extents.setXYZ(i, ...section.size);
+      mesh.setColorAt(i, (section.facadeMaterial ?? section.section.facadeMaterial).color);
     }
+    mesh.instanceColor.setUsage(DynamicDrawUsage);
     mesh.computeBoundingSphere();
     this.scene.add(mesh);
   }
@@ -44,12 +55,16 @@ export class TowerBatches {
   remove(section) {
     const instance = section.instance;
     if (!instance) return;
-    const { batch: { mesh, sections }, index } = instance;
+    const { batch: { mesh, extents, sections }, index } = instance;
     const last = sections.pop();
     if (last !== section) {
       mesh.getMatrixAt(sections.length, this.matrix);
       mesh.setMatrixAt(index, this.matrix);
       sections[index] = last;
+      extents.setXYZ(index, ...last.size);
+      extents.needsUpdate = true;
+      mesh.setColorAt(index, (last.facadeMaterial ?? last.section.facadeMaterial).color);
+      mesh.instanceColor.needsUpdate = true;
       last.instance.index = index;
       mesh.instanceMatrix.addUpdateRange(index * 16, 16);
       mesh.instanceMatrix.needsUpdate = true;
@@ -60,35 +75,16 @@ export class TowerBatches {
   }
 }
 
-export function repeatInstancedFacade(material) {
-  const compile = material.onBeforeCompile;
-  material.onBeforeCompile = function (shader, renderer) {
-    compile.call(this, shader, renderer);
-    shader.vertexShader = 'varying float vTowerCap;\n' + shader.vertexShader.replace('#include <uv_vertex>', `
-      #include <uv_vertex>
-      vTowerCap = 0.;
-      #if defined(USE_INSTANCING) && defined(USE_MAP)
-        vTowerCap = step(.5, abs(normal.y));
-        vec3 extent = vec3(length(instanceMatrix[0].xyz), length(instanceMatrix[1].xyz), length(instanceMatrix[2].xyz));
-        vec2 tileSize = vec2(abs(normal.x) > .5 ? extent.z : extent.x, abs(normal.y) > .5 ? extent.z : extent.y);
-        vec2 tiles = (uv - .5) * tileSize / vec2(12.7, 11.7) + .5;
-        vMapUv = (mapTransform * vec3(tiles, 1.)).xy;
-        #ifdef USE_EMISSIVEMAP
-          vEmissiveMapUv = (emissiveMapTransform * vec3(tiles, 1.)).xy;
-        #endif
-      #endif
-    `);
-    shader.fragmentShader = 'varying float vTowerCap;\n' + shader.fragmentShader
-      .replace('#include <map_fragment>', `
-        if (vTowerCap < .5) {
-          #include <map_fragment>
-        } else {
-          diffuseColor.rgb *= vec3(.56, .57, .59);
-        }
-      `)
-      .replace('#include <emissivemap_fragment>', `
-        #include <emissivemap_fragment>
-        totalEmissiveRadiance *= 1. - vTowerCap;
-      `);
-  };
+function repeatInstancedFacade(material, source) {
+  const extent = varying(attribute('floorExtent', 'vec3'));
+  const axis = varying(normalLocal.abs());
+  const coordinates = uv();
+  const span = vec2(axis.x.greaterThan(.5).select(extent.z, extent.x), extent.y);
+  const tiled = coordinates.sub(.5).mul(span).div(vec2(12.7, 11.7)).add(.5);
+  const cap = axis.y.greaterThan(.5);
+  const ink = texture(source.map, tiled).rgb;
+  material.colorNode = vec4(cap.select(vec3(.56, .57, .59), ink), 1);
+  if (source.emissiveMap) {
+    material.emissiveNode = cap.select(vec3(0), ink.mul(uniform(source.emissive), source.emissiveIntensity));
+  }
 }

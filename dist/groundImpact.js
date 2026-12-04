@@ -1,4 +1,4 @@
-import { BufferAttribute, BufferGeometry, DynamicDrawUsage, MathUtils, Mesh, MeshBasicMaterial } from 'three';
+import { BufferAttribute, BufferGeometry, DynamicDrawUsage, MathUtils, Mesh, MeshBasicNodeMaterial } from 'three';
 
 const { clamp } = MathUtils;
 const CONTACT_GAP = 1.15;
@@ -95,7 +95,7 @@ export class SkidMarks {
     if (!this.mesh) {
       this.positions = new BufferAttribute(new Float32Array(this.limit * 18), 3).setUsage(DynamicDrawUsage);
       const geometry = new BufferGeometry().setAttribute('position', this.positions);
-      const material = new MeshBasicMaterial({ color: '#42332a', transparent: true, opacity: .55, depthWrite: false,
+      const material = new MeshBasicNodeMaterial({ color: '#42332a', transparent: true, opacity: .55, depthWrite: false,
         polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2 });
       env.crater.mask(material);
       this.mesh = new Mesh(geometry, material);

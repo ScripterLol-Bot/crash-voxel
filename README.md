@@ -11,6 +11,7 @@ crash-voxel/
 │   ├── styles.css
 │   ├── main.js
 │   ├── simulator.js
+│   ├── renderNodes.js
 │   ├── physics.js
 │   ├── aerodynamics.js
 │   ├── aircraft.js
@@ -19,6 +20,7 @@ crash-voxel/
 │   ├── crashLoads.js
 │   ├── groundImpact.js
 │   ├── groundCrushContact.js
+│   ├── crushLattice.js
 │   ├── airfield.js
 │   ├── harborScenery.js
 │   ├── cinderBasin.js
@@ -71,7 +73,7 @@ crash-voxel/
 node --preserve-symlinks --preserve-symlinks-main tools/serve.mjs
 ```
 
-Open [http://127.0.0.1:5173](http://127.0.0.1:5173/) in a browser with WebGL 2. The project uses pinned CDN imports and requires internet access on first load. The contents of `dist/` can also be served by any static HTTP host.
+Open [http://127.0.0.1:5173](http://127.0.0.1:5173/) in a browser with WebGPU. The Three.js renderer can use its WebGL 2 compatibility backend when WebGPU is unavailable. WebGPU requires a secure context such as localhost or HTTPS. The project uses pinned CDN imports and requires internet access on first load. The contents of `dist/` can also be served by any static HTTP host.
 
 To test on an iPad on the same private network, append `--host=0.0.0.0` and open the computer’s network address on port 5173. Touch controls work without a motion sensor. Browser motion permissions can require HTTPS.
 
@@ -103,7 +105,7 @@ Open **Failures** in flight to cut power to one engine, reduce control authority
 ## How the simulation works
 
 - A 120 Hz fixed step integrates gravity, aerodynamic forces, joint loads, suspension, and impacts. The wings model delayed stall and recovery separately on each side, with ground effect and propeller slipstream at low speed.
-- A severe nose or belly strike absorbs energy through a short, permanent compression stroke before settling onto the deformed hull. Loads travel through connected seams, and local folds develop before individual joints can tear. A wingtip strike can scrape while the aircraft continues moving. Panels inherit motion from the shedding section, and large sections slide as physical wreckage. Contact points drive dust, sparks, scrape marks, and scattered wreck fires. A fast, steep strike can excavate a shallow-edged crater with its own collision surface.
+- A steep nose impact brakes the nose locally while the middle and rear carry forward. A soft-body lattice in each affected section shortens its bonds in compression, opens strained skin, and drives the skin and collision hull from the same solved shape. Loads move through connected sections before joints tear. Detached sections and panels retain their motion. Ground contact drives dust, sparks, scrape marks, fires, and craters.
 - Harbor Point uses one graded surface for the runway, taxiway junctions and apron. Their pavement and paint share a texture. Along the shoreline, buoyancy and drag build as each part enters the water, with separate splash, wake, and impact responses.
 - Towers in Glass District and the Jaya Heights high-rise blocks use localized façade damage. Small debris can chip a face. In a heavy breakthrough, swept collision tests release the affected cells, and dust can vent through the far side if the opening reaches it.
 - Coldfall Range has hillside hamlets and lookout posts, and Cinder Basin has outposts and sandstone formations. Jaya Heights has tropical streets, canal walks, a viaduct, and the Crescent Spire. Scenery uses spatial instance batches so the renderer can skip out-of-view cells and distant detail. Culling is independent of the collision geometry.

@@ -2,6 +2,7 @@ import { MathUtils, Quaternion, Vector3 } from 'three';
 
 const { clamp } = MathUtils;
 const down = new Vector3(0, -1, 0);
+const forward = new Vector3(0, 0, -1);
 
 export class GroundCrushContact {
   constructor(physics, rapier, step) {
@@ -48,8 +49,10 @@ export class GroundCrushContact {
       const clearance = new Vector3().copy(body.worldCom()).addScaledVector(velocity, candidate.time_of_impact).sub(point).dot(normal);
       const designStroke = clamp(part.size.z * (part.id === 'nose' ? .55 : .27), .56, 6.8);
       const stroke = Math.min(designStroke, Math.max(.36, clearance * .69));
+      const attitude = forward.clone().applyQuaternion(rotation);
+      const plow = part.id === 'nose' && -attitude.dot(normal) > .43 && closing / velocity.length() > .44;
       const state = { point, normal, anchor, stroke, closing, compressed: 0, work: 0, lastStroke: time, started: time,
-        surface: this.physics.objects.get(candidate.collider.handle), lifted: false };
+        surface: this.physics.objects.get(candidate.collider.handle), plow, lifted: false };
       this.active.set(part, state);
       this.physics.setCompliantGround(part.physics, true);
     }
@@ -113,12 +116,14 @@ export class GroundCrushContact {
           if (supportSpeed > 0) {
             const contactVelocity = new Vector3().copy(body.velocityAtPoint(state.point));
             const tangent = contactVelocity.addScaledVector(normal, -contactVelocity.dot(normal));
-            const force = normal.clone().multiplyScalar(supportSpeed * effectiveMass);
-            const frictionSpeed = Math.min(tangent.length(), supportSpeed * .26);
+            const liftBudget = part.physics.mass * Math.max(0, .74 - normal.dot(body.linvel()));
+            const support = Math.min(liftBudget, supportSpeed * effectiveMass);
+            const force = normal.clone().multiplyScalar(support);
+            const frictionSpeed = Math.min(tangent.length(), support / effectiveMass * (state.plow ? .82 : .26));
             if (frictionSpeed > .003) force.addScaledVector(tangent.normalize(), -frictionSpeed * effectiveMass);
             body.applyImpulseAtPoint(force, state.point, true);
           }
-          const correction = Math.min(correctionBudget, .045, Math.max(0, -shellGap - .045));
+          const correction = Math.min(correctionBudget, .024, Math.max(0, -shellGap - .045));
           if (correction > 0) {
             body.setTranslation(new Vector3().copy(body.translation()).addScaledVector(normal, correction), true);
             correctionBudget -= correction;
@@ -137,16 +142,26 @@ export class GroundCrushContact {
       const ramp = (.76 + progress * .48) * state.closing ** 2 / (2 * state.stroke);
       const dv = Math.min(Math.max(0, normalSpeed), ramp * this.dt + (progress > .87 ? Math.max(0, normalSpeed) * .42 : 0));
       const impulse = dv * mass;
-      const workDelta = impulse * Math.max(0, normalSpeed - dv * .5);
+      let workDelta = impulse * Math.max(0, normalSpeed - dv * .5);
       if (impulse > 0) {
         // The contact work is carried by the currently connected structure. Apply
         // mostly normal work during the stroke and limited drag after compaction.
         const tangent = momentum.divideScalar(mass).addScaledVector(normal, normalSpeed);
         const tangentSpeed = tangent.length();
-        const drag = Math.min(tangentSpeed, dv * (normalSpeed > 3 ? .075 : .40));
+        const drag = Math.min(tangentSpeed, dv * (state.plow ? .27 : normalSpeed > 3 ? .075 : .40));
         const change = normal.clone().multiplyScalar(dv);
         if (tangentSpeed > 0) change.addScaledVector(tangent, -drag / tangentSpeed);
         for (const member of members) member.physics.body.applyImpulse(change.clone().multiplyScalar(member.physics.mass), true);
+        if (state.plow) {
+          // Spend extra tangential work at the nose; the rest of the airframe
+          // can still carry forward into the shortening joints.
+          const slip = new Vector3().copy(body.linvel());
+          slip.addScaledVector(normal, -slip.dot(normal));
+          const speed = slip.length();
+          const bite = Math.min(speed * .75, dv * (1.05 + progress * .48));
+          if (speed > .02) body.applyImpulse(slip.multiplyScalar(-bite * part.physics.mass / speed), true);
+          workDelta += part.physics.mass * bite * (speed - bite * .5);
+        }
         state.work += workDelta;
       }
       const correction = Math.min(correctionBudget, Math.max(0, depth - state.compressed - .075));
@@ -185,6 +200,23 @@ export class GroundCrushContact {
       for (const member of members) {
         member.physics.body.applyImpulse(normal.clone().multiplyScalar(-rebound * member.physics.mass), true);
       }
+    }
+  }
+
+  dissipateWreckRebound(contacts) {
+    for (const { a, b, normal, crush } of contacts) {
+      if (crush || !normal) continue;
+      const groundIsB = b.type === 'terrain' || b.type === 'crater';
+      if (!groundIsB && a.type !== 'terrain' && a.type !== 'crater') continue;
+      const part = (groundIsB ? a : b).part;
+      if (!part?.groundStrain || part.role !== 'body' || part.retired) continue;
+      const outward = normal.clone().multiplyScalar(groundIsB ? -1 : 1);
+      if (outward.y < .40) continue;
+      const { body, mass } = part.physics;
+      const before = part.entryVelocity.dot(outward);
+      const after = outward.dot(body.linvel());
+      const excess = after - Math.max(.45, before + .28);
+      if (excess > .05) body.applyImpulse(outward.multiplyScalar(-mass * excess), true);
     }
   }
 
