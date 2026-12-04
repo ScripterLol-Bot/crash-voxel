@@ -17,6 +17,7 @@ crash-voxel/
 │   ├── aircraft.js
 │   ├── flightFailures.js
 │   ├── airframeDamage.js
+│   ├── fragmentField.js
 │   ├── crashLoads.js
 │   ├── groundImpact.js
 │   ├── groundCrushContact.js
@@ -98,14 +99,16 @@ Import the GitHub repository and leave **Root Directory** at the repository root
 
 The **Controls** dialog lists gamepad mappings. Tap **Touch** in the flight toolbar to show the stick, throttle, and function buttons. If enabled in **Settings**, the tilt reference is captured when the simulator receives the first sensor reading after launch.
 
-Open **Settings → Graphics quality** and select **Low Quality** to reduce resolution, simplify terrain and water, and turn off dynamic shadows and post-processing. Collision geometry and flight physics use the same settings in both presets.
+**Automatic** uses the Tablet graphics profile on iPad and other touch-first devices. Tablet adjusts render resolution when frame rendering falls behind and uses simpler lighting, terrain, and water shading. Low Quality fixes resolution at a lower setting. All three options share the same collision geometry and fixed physics timestep.
+
+Add `?perf=1` to the game URL to enable local performance counters. After launching a flight, inspect the `data-performance` attribute on the `surface` canvas for frame submissions per second, render pixels, average physics step time, render preparation and submission time, and how often a previous GPU submission was still in flight.
 
 Open **Failures** in flight to cut power to one engine, reduce control authority, or jam the landing gear in its current position. Choose **Random failures** under **Settings → Flight mode** to get one surprise fault 25–55 seconds into the flight. Restarting clears all active faults.
 
 ## How the simulation works
 
 - A 120 Hz fixed step integrates gravity, aerodynamic forces, joint loads, suspension, and impacts. The wings model delayed stall and recovery separately on each side, with ground effect and propeller slipstream at low speed.
-- A steep nose impact brakes the nose locally while the middle and rear carry forward. A soft-body lattice in each affected section shortens its bonds in compression, opens strained skin, and drives the skin and collision hull from the same solved shape. Loads move through connected sections before joints tear. Detached sections and panels retain their motion. Ground contact drives dust, sparks, scrape marks, fires, and craters.
+- A steep nose impact brakes the nose locally while the middle and rear carry forward. A soft-body lattice in each affected section drives the compressed skin and collision hull. Closing joints absorb energy and transfer momentum until they tear. Detached pieces retain their motion, and further collisions between sections can add crushing damage. Large pieces remain rigid bodies while hundreds of light fragments tumble through the debris field. Hard ground impacts produce dust, fires, and, for a steep strike, a crater.
 - Harbor Point uses one graded surface for the runway, taxiway junctions and apron. Their pavement and paint share a texture. Along the shoreline, buoyancy and drag build as each part enters the water, with separate splash, wake, and impact responses.
 - Towers in Glass District and the Jaya Heights high-rise blocks use localized façade damage. Small debris can chip a face. In a heavy breakthrough, swept collision tests release the affected cells, and dust can vent through the far side if the opening reaches it.
 - Coldfall Range has hillside hamlets and lookout posts, and Cinder Basin has outposts and sandstone formations. Jaya Heights has tropical streets, canal walks, a viaduct, and the Crescent Spire. Scenery uses spatial instance batches so the renderer can skip out-of-view cells and distant detail. Culling is independent of the collision geometry.

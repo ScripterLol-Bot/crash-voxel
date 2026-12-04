@@ -200,6 +200,22 @@ export class FlightParticles {
     }
   }
 
+  collapseDust(position, normal, velocity, strength) {
+    const drift = this.direction.copy(velocity).addScaledVector(normal, -velocity.dot(normal)).clampLength(0, 42).multiplyScalar(.28);
+    const origin = this.breachOrigin.copy(position).addScaledVector(normal, .65);
+    const count = Math.max(0, Math.min(Math.ceil(13 * strength + 3), this.burstLimit - this.impactBurst));
+    for (let i = 0; i < count; i++) {
+      const angle = i * 2.39996;
+      this.tangent.set(Math.cos(angle) * 8.5, 2.5 + this.random() * 4.5, Math.sin(angle) * 8.5)
+        .multiplyScalar(strength).add(drift);
+      const cloud = this.emit(i % 5 ? 'soil' : 'grit', origin, this.tangent, 5, 2.9 + strength,
+        2 + 1.8 * strength, 3.1 + strength, .32, .88, false, true);
+      if (!cloud) break;
+      this.impactBurst++;
+      cloud.velocity.y = Math.max(.9, cloud.velocity.y);
+    }
+  }
+
   breach(position, normal, incoming, strength) {
     this.audio.impact(strength, strength > .75 ? 'break' : 'scrape');
     const count = Math.min(this.burstLimit - this.impactBurst, Math.ceil(8 + strength * 15));

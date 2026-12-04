@@ -35,6 +35,7 @@ export class GroundCrater {
     const heading = Math.atan2(velocity.z, velocity.x);
     const dx = Math.cos(heading), dz = Math.sin(heading);
     const lift = paved ? Math.max(0, point.y - world.surfaceHeight(point.x, point.z)) : 0;
+    this.lift = lift;
     const rings = [0, .16, .31, .48, .62, .73, .82, .91, 1, 1.08, 1.17];
     const sides = world.lowQuality ? 40 : 60;
     const positions = [], colors = [], indices = [];
@@ -91,6 +92,15 @@ export class GroundCrater {
     const { x: dx, y: dz, z: stretch } = this.direction.value;
     const reach = this.radius * margin;
     return ((x * dx + z * dz) / stretch) ** 2 + (z * dx - x * dz) ** 2 < reach ** 2;
+  }
+
+  heightAt(x, z) {
+    const base = this.world.surfaceHeight(x, z);
+    if (!this.center) return base;
+    const { x: dx, y: dz, z: stretch } = this.direction.value;
+    const px = x - this.center.x, pz = z - this.center.z;
+    const ring = Math.hypot((px * dx + pz * dz) / stretch, pz * dx - px * dz) / this.radius;
+    return base + this.lift * (1 - smoothstep(ring, .87, 1.12)) - this.depth * (1 - smoothstep(ring, .14, 1.03));
   }
 
   placeOnSurface(position, clearance, minimum = false) {

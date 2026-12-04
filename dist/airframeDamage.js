@@ -2,6 +2,7 @@ import { BufferGeometry, DoubleSide, Euler, Float32BufferAttribute, MathUtils, M
 import { RAPIER, orientation, vec } from './physics.js';
 import { ShardPool } from './shards.js';
 import { CrushLattice } from './crushLattice.js';
+import { FragmentField } from './fragmentField.js';
 
 export const CRUMPLED_THRESHOLD = .5;
 
@@ -325,7 +326,9 @@ export class AirframeDebris {
     this.seed = 56217;
     const material = new MeshStandardMaterial({ roughness: .55, metalness: .30, side: DoubleSide, vertexColors: true });
     prepareMaterial(material);
-    this.pool = new ShardPool(scene, physics, foldedPanel(), material, lowQuality ? 68 : 104);
+    const panel = foldedPanel();
+    this.pool = new ShardPool(scene, physics, panel, material, lowQuality ? 52 : 84);
+    this.flakes = new FragmentField(scene, panel, material, lowQuality ? 620 : 1200);
     this.axis = new Vector3();
     this.position = new Vector3();
     this.velocity = new Vector3();
@@ -333,6 +336,11 @@ export class AirframeDebris {
     this.size = new Vector3();
     this.rotation = new Quaternion();
     this.euler = new Euler();
+  }
+
+  sync(time, cameraPosition) {
+    this.pool.sync(time, cameraPosition);
+    this.flakes.sync(time);
   }
 
   random() {

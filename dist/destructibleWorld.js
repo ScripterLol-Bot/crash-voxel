@@ -1,5 +1,5 @@
 import {
-  BoxGeometry, BufferAttribute, BufferGeometry, Color, CylinderGeometry, DataTexture, IcosahedronGeometry,
+  Box3, BoxGeometry, BufferAttribute, BufferGeometry, Color, CylinderGeometry, DataTexture, IcosahedronGeometry, Sphere,
   MathUtils, Mesh, MeshStandardNodeMaterial,
   LinearMipmapLinearFilter, PlaneGeometry, Quaternion, RepeatWrapping, RGBAFormat,
   SRGBColorSpace, Vector3,
@@ -237,11 +237,34 @@ export class Environment {
     if (material.map) material.colorNode = terrainColor(material.map);
     this.crater.mask(material, true);
     material.bumpScale = this.map === 'alpine' ? .12 : .32;
-    const ground = new Mesh(terrain, material);
-    ground.receiveShadow = ground.castShadow = true;
-    this.scene.add(ground);
+    const side = 48, position = new Vector3();
+    for (let z = 0; z < CUTS; z += side) for (let x = 0; x < CUTS; x += side) {
+      const endX = Math.min(CUTS, x + side), endZ = Math.min(CUTS, z + side);
+      const tile = new BufferGeometry();
+      for (const [name, attribute] of Object.entries(terrain.attributes)) tile.setAttribute(name, attribute);
+      const indices = new Uint32Array((endX - x) * (endZ - z) / detail ** 2 * 6);
+      const bounds = new Box3();
+      const source = renderTriangles ?? triangles;
+      let offset = 0;
+      for (let row = z; row < endZ; row += detail) {
+        const start = ((row / detail) * (CUTS / detail) + x / detail) * 6;
+        const end = start + (endX - x) / detail * 6;
+        indices.set(source.subarray(start, end), offset);
+        offset += end - start;
+      }
+      for (let row = z; row <= endZ; row += detail) for (let col = x; col <= endX; col += detail) {
+        bounds.expandByPoint(position.fromArray(vertices, (col + row * count) * 3));
+      }
+      tile.setIndex(new BufferAttribute(indices, 1));
+      tile.boundingBox = bounds;
+      tile.boundingSphere = bounds.getBoundingSphere(new Sphere());
+      const ground = new Mesh(tile, material);
+      ground.name = 'Terrain cell';
+      ground.receiveShadow = true;
+      ground.castShadow = !this.lowQuality && this.map === 'alpine';
+      this.scene.add(ground);
+    }
     this.physics.addFixed(RAPIER.ColliderDesc.trimesh(vertices, triangles), [0, 0, 0], { type: 'terrain' });
-    this.surface = ground;
     this.terrainGrid = { vertices, count, step };
   }
 
@@ -566,17 +589,14 @@ export class Environment {
     this.damage.update(this.time);
   }
 
-  sync(cameraPosition, elapsed) {
-    this.tiles.update(cameraPosition);
+  stepDebris(cameraPosition, elapsed) {
     if (elapsed) this.damage.stageFractures();
-    this.damage.shards.sync(this.time, cameraPosition);
     let retained = 0;
     for (const fragment of this.fragments) {
       const { mesh, object, born } = fragment;
       const age = this.time - born;
       const position = object.body.translation();
-      mesh.position.set(position.x, position.y, position.z);
-      if (age > 28 || (age > 4 && mesh.position.distanceToSquared(cameraPosition) > 550 ** 2)) {
+      if (age > 28 || (age > 4 && cameraPosition.distanceToSquared(position) > 550 ** 2)) {
         this.waterContact.delete(object.body.handle);
         this.physics.remove(object);
         this.scene.remove(mesh);
@@ -584,9 +604,17 @@ export class Environment {
         continue;
       }
       this.fragments[retained++] = fragment;
+    }
+    this.fragments.length = retained;
+  }
+
+  sync(cameraPosition) {
+    this.tiles.update(cameraPosition);
+    this.damage.shards.sync(this.time, cameraPosition);
+    for (const { mesh, object } of this.fragments) {
+      mesh.position.copy(object.body.translation());
       const q = object.body.rotation();
       mesh.quaternion.set(q.x, q.y, q.z, q.w);
     }
-    this.fragments.length = retained;
   }
 }

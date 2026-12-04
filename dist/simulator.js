@@ -151,7 +151,10 @@ export async function startSimulation({ aircraft, map, options, context, returnT
   const canvas = get('surface');
   const flight = get('flight');
   const lowQuality = options.quality === 'low';
-  const renderer = new T.WebGPURenderer({ canvas, antialias: !lowQuality, powerPreference: 'high-performance' });
+  const touchDevice = window.matchMedia('(pointer: coarse)').matches || navigator.maxTouchPoints > 1 && /iPad|Macintosh/.test(navigator.userAgent);
+  const tablet = options.quality === 'tablet' || touchDevice;
+  const mobileRender = tablet || lowQuality;
+  const renderer = new T.WebGPURenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
   try {
     await renderer.init();
   } catch (error) {
@@ -163,20 +166,23 @@ export async function startSimulation({ aircraft, map, options, context, returnT
   renderer.outputColorSpace = T.SRGBColorSpace;
   renderer.toneMapping = T.ACESFilmicToneMapping;
   renderer.toneMappingExposure = options.sun === 'dusk' ? .91 : .84;
-  renderer.shadowMap.enabled = !lowQuality;
+  renderer.shadowMap.enabled = !mobileRender;
   renderer.shadowMap.type = T.PCFShadowMap;
   const camera = new T.PerspectiveCamera(59, 1, .28, lowQuality ? 15500 : 42500);
   let post;
   const audio = new FlightAudio(context, aircraft);
-  const touchDevice = window.matchMedia('(pointer: coarse)').matches;
-  const maxSteps = touchDevice ? 4 : 6;
+  const maxSteps = tablet ? 5 : 6;
   const entryForward = new T.Vector3();
   const contactVelocity = new T.Vector3();
   const otherVelocity = new T.Vector3();
   const events = new AbortController();
   let sortie, stopped, building, frame, requested, renderPending;
+  let visualElapsed = 0, resolutionScale = 1, framePressure = 0, lastResize = 0;
+  const diagnostics = new URLSearchParams(location.search).has('perf');
+  let stats = { since: 0, frames: 0, submitted: 0, blocked: 0, physics: 0, visual: 0, gpu: 0, steps: 0 };
   let lastFrame = 0, accumulated = 0, t = 0, load = 1, hudTimer = 0, cameraMode = 0, shake = 0;
   let paused = false, slow = false, automatic = 0, tracking, oldVelocity, impactLocation, impactCamera;
+  let displayedSlow, displayedPause;
   let breachFace, focusThrough;
   const aim = new T.Vector3();
   const desired = new T.Vector3();
@@ -207,7 +213,9 @@ export async function startSimulation({ aircraft, map, options, context, returnT
   function resize() {
     const width = Math.max(1, flight.clientWidth || window.innerWidth);
     const height = Math.max(1, flight.clientHeight || window.innerHeight);
-    const pixelRatio = lowQuality ? .67 : Math.min(window.devicePixelRatio || 1, touchDevice ? 1.25 : 1.75);
+    const budget = tablet ? 880000 : 2700000;
+    const native = Math.min(window.devicePixelRatio || 1, Math.sqrt(budget / (width * height)));
+    const pixelRatio = Math.max(.48, Math.min(lowQuality ? .67 : tablet ? 1 : 1.6, native * resolutionScale));
     renderer.setPixelRatio(pixelRatio);
     renderer.setSize(width, height, false);
     camera.aspect = width / height;
@@ -247,14 +255,14 @@ export async function startSimulation({ aircraft, map, options, context, returnT
       const next = { scene };
       try {
         next.physics = await createPhysics();
-        next.light = lighting(scene, camera, renderer, options.sun, map.id, lowQuality);
+        next.light = lighting(scene, camera, renderer, options.sun, map.id, mobileRender);
         const prepareMaterial = () => {};
-        next.effects = new FlightParticles(scene, audio, majorImpact, lowQuality);
+        next.effects = new FlightParticles(scene, audio, majorImpact, mobileRender);
         const kit = await loadSceneryKit(prepareMaterial);
         next.environment = new Environment({ map: map.id, scene, physics: next.physics,
-          prepareMaterial, effects: next.effects, sun: next.light.sun, lowQuality, kit });
+          prepareMaterial, effects: next.effects, sun: next.light.sun, lowQuality: mobileRender, kit });
         next.craft = await loadAircraft({ scene, physics: next.physics, spec: aircraft, spawn: spawnFor(map.id),
-          prepareMaterial, effects: next.effects, lowQuality, onEvent: (event) => report.record(event) });
+          prepareMaterial, effects: next.effects, lowQuality: mobileRender, onEvent: (event) => report.record(event) });
         next.aero = new Aerodynamics(next.craft, options.weather === 'gusty', map.id);
         next.failures = new FlightFailures(next.craft, options.failures, updateFailures);
       } catch (error) {
@@ -272,8 +280,10 @@ export async function startSimulation({ aircraft, map, options, context, returnT
       updateFailures();
       displayParts(sortie.craft);
       post?.dispose();
-      post = lowQuality ? null : flightPost(renderer, scene, camera);
+      post = mobileRender ? null : flightPost(renderer, scene, camera);
       t = hudTimer = accumulated = shake = automatic = 0;
+      visualElapsed = 0;
+      stats = { since: 0, frames: 0, submitted: 0, blocked: 0, physics: 0, visual: 0, gpu: 0, steps: 0 };
       load = 1;
       oldVelocity = impactLocation = impactCamera = breachFace = undefined;
       paused = slow = false;
@@ -301,9 +311,16 @@ export async function startSimulation({ aircraft, map, options, context, returnT
   }
 
   function updateButtons() {
-    get('slow-btn').setAttribute('aria-pressed', String(slow || automatic > 0));
-    get('pause-btn').setAttribute('aria-pressed', String(paused));
-    get('pause-btn').setAttribute('aria-label', paused ? 'Resume flight' : 'Pause flight');
+    const slowed = slow || automatic > 0;
+    if (slowed !== displayedSlow) {
+      displayedSlow = slowed;
+      get('slow-btn').setAttribute('aria-pressed', String(slowed));
+    }
+    if (paused !== displayedPause) {
+      displayedPause = paused;
+      get('pause-btn').setAttribute('aria-pressed', String(paused));
+      get('pause-btn').setAttribute('aria-label', paused ? 'Resume flight' : 'Pause flight');
+    }
   }
 
   function dispatch(action) { requested = [...(requested ?? []), action]; }
@@ -357,7 +374,8 @@ export async function startSimulation({ aircraft, map, options, context, returnT
   }
 
   function onContact({ a, b, impulse, normalImpulse, point, normal, crush }) {
-    const { damage } = sortie.environment;
+    const { craft, environment: { damage } } = sortie;
+    if (a.part && b.part && craft.hitWreckage(a.part, b.part, impulse, point, t)) return;
     if (a.part) aircraftContact(a, b, impulse, normalImpulse, point, normal?.clone().negate(), crush);
     if (b.part) aircraftContact(b, a, impulse, normalImpulse, point, normal, crush);
     if (a.section && b.mass) damage.hit(a.section, a.cell, b, impulse, b.part?.entryVelocity ?? vec(b.body.linvel()), point);
@@ -371,6 +389,7 @@ export async function startSimulation({ aircraft, map, options, context, returnT
     tracking = aero.apply(command, t, STEP, environment);
     craft.entryForward = entryForward.copy(FORWARD).applyQuaternion(tracking.rotation);
     craft.suspension(environment, command);
+    craft.compressGroundSeams(t, STEP);
     for (const { object } of environment.fragments) {
       if (object.body.isSleeping()) continue;
       object.body.resetForces(false);
@@ -577,28 +596,66 @@ export async function startSimulation({ aircraft, map, options, context, returnT
     // Drop excess elapsed time and retain only the fraction of an unconsumed fixed step.
     accumulated = Math.min(accumulated + simTime, STEP * maxSteps);
     const steps = Math.min(maxSteps, Math.floor(accumulated / STEP + 1e-8));
+    const physicsStart = diagnostics ? performance.now() : 0;
     for (let i = 0; i < steps; i++) simulate(command);
     const elapsed = steps * STEP;
     accumulated = Math.max(0, accumulated - elapsed);
-    sortie.craft.sync(elapsed, cameraMode === 2, sortie.aero.rpm);
+    if (diagnostics) { stats.physics += performance.now() - physicsStart; stats.steps += steps; }
+    visualElapsed += elapsed;
     trackCamera(dt);
-    sortie.craft.retireSmallDebris(t, camera.position);
-    sortie.craft.debris.pool.sync(t, camera.position);
-    sortie.environment.sync(camera.position, elapsed);
-    sortie.light.update?.(t);
-    sortie.effects.update(elapsed, camera);
+    sortie.environment.stepDebris(camera.position, elapsed);
     audio.flushImpacts();
     report.tick(t);
     updateHud(dt, command);
-    if (!renderPending) {
+    const blocked = Boolean(renderPending);
+    if (!blocked && !(building || document.hidden)) {
+      const visualStart = diagnostics ? performance.now() : 0;
+      sortie.craft.sync(visualElapsed, cameraMode === 2, sortie.aero.rpm);
+      sortie.craft.retireSmallDebris(t, camera.position);
+      sortie.craft.debris.sync(t, camera.position, visualElapsed);
+      sortie.environment.sync(camera.position);
+      sortie.light.update?.(t);
+      sortie.effects.update(visualElapsed, camera);
+      visualElapsed = 0;
       if (post) post.process.render();
       else renderer.render(sortie.scene, camera);
+      if (diagnostics) { stats.visual += performance.now() - visualStart; stats.submitted++; }
       const queue = renderer.backend.device?.queue;
       if (queue) {
         // Keep large city scenes from queuing frames faster than the GPU can draw them.
         renderPending = queue.onSubmittedWorkDone();
-        const complete = () => { renderPending = undefined; };
+        const submit = diagnostics ? performance.now() : 0;
+        const complete = () => {
+          if (diagnostics) stats.gpu += performance.now() - submit;
+          renderPending = undefined;
+        };
         renderPending.then(complete, complete);
+      }
+    }
+    if (tablet && !lowQuality && dt > 0 && !document.hidden) {
+      framePressure += ((blocked || dt > .022 ? 1 : 0) - framePressure) * .045;
+      if (now - lastResize > 2000 && framePressure > .48 && resolutionScale > .66) {
+        lastResize = now;
+        resolutionScale = Math.max(.65, resolutionScale * .88);
+        resize();
+      } else if (now - lastResize > 6500 && framePressure < .05 && resolutionScale < 1) {
+        lastResize = now;
+        resolutionScale = Math.min(1, resolutionScale + .07);
+        resize();
+      }
+    }
+    if (diagnostics) {
+      stats.since ||= now;
+      stats.frames++;
+      if (blocked) stats.blocked++;
+      if (now - stats.since >= 1600) {
+        canvas.dataset.performance = JSON.stringify({ profile: mobileRender ? 'tablet-or-low' : 'standard',
+          pixels: canvas.width * canvas.height, fps: Math.round(stats.submitted * 1000 / (now - stats.since)),
+          physicsMs: +(stats.physics / Math.max(1, stats.steps)).toFixed(2),
+          renderCpuMs: +(stats.visual / Math.max(1, stats.submitted)).toFixed(2),
+          gpuWaitMs: +(stats.gpu / Math.max(1, stats.submitted)).toFixed(2),
+          blocked: +(stats.blocked / stats.frames).toFixed(2) });
+        stats = { since: now, frames: 0, submitted: 0, blocked: 0, physics: 0, visual: 0, gpu: 0, steps: 0 };
       }
     }
     frame = requestAnimationFrame(loop);
