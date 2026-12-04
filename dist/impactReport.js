@@ -22,6 +22,7 @@ export function reportSnapshot(craft) {
 
 function describe(event) {
   if (event.type === 'contact') return event.surface + ' · ' + event.section + ' · ' + impulse(event.impulse);
+  if (event.type === 'breach') return event.section + ' broke through the façade';
   if (event.type === 'yield') return event.section + ' joint began to compress';
   if (event.type === 'fire') return event.section + ' caught fire';
   if (event.type === 'separation') return event.section + ' separated';
@@ -61,6 +62,7 @@ export class ImpactReport {
     this.deceleration.fill(0);
     this.nextDraw = 0;
     this.lastContact = -Infinity;
+    this.lastBreach = new Map();
     this.status.textContent = details.section + ' · ' + details.surface;
     this.status.hidden = this.reopen.hidden = false;
   }
@@ -72,6 +74,10 @@ export class ImpactReport {
       if (!this.strongest || event.impulse > this.strongest.impulse) this.strongest = event;
       if (event.time - this.lastContact < CONTACT_INTERVAL) return;
       this.lastContact = event.time;
+    }
+    if (event.type === 'breach') {
+      if (event.time - (this.lastBreach.get(event.section) ?? -Infinity) < .35) return;
+      this.lastBreach.set(event.section, event.time);
     }
     if (this.events.length < MAX_TIMELINE_EVENTS) this.events.push(event);
   }

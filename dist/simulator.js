@@ -216,6 +216,7 @@ export async function startSimulation({ aircraft, map, options, context, returnT
   let sortie, stopped, building, frame, requested;
   let lastFrame = 0, accumulated = 0, t = 0, load = 1, hudTimer = 0, cameraMode = 0, shake = 0;
   let paused = false, slow = false, automatic = 0, tracking, oldVelocity, impactLocation, impactCamera;
+  let breachFace, focusThrough;
   const aim = new T.Vector3();
   const desired = new T.Vector3();
   const previousDirection = new T.Vector3();
@@ -245,8 +246,13 @@ export async function startSimulation({ aircraft, map, options, context, returnT
     if (along.lengthSq() < .01) along.copy(FORWARD);
     const side = new T.Vector3().crossVectors(along, UP);
     if (side.dot(camera.position.clone().sub(position)) < 0) side.negate();
-    impactCamera = side.multiplyScalar(1.6).addScaledVector(along, -.48).addScaledVector(UP, .62);
-    if (Math.abs(details.normal.y) < .64) {
+    impactCamera = side.clone().multiplyScalar(1.6).addScaledVector(along, -.48).addScaledVector(UP, .62);
+    if (details.penetration && Math.abs(details.normal.y) < .64) {
+      breachFace = details.normal;
+      focusThrough = t + 1.25;
+      const tangent = side.clone().addScaledVector(breachFace, -side.dot(breachFace)).normalize();
+      impactCamera.copy(tangent).addScaledVector(breachFace, 1.06).addScaledVector(UP, .42);
+    } else if (Math.abs(details.normal.y) < .64) {
       const behindWall = impactCamera.dot(details.normal);
       if (behindWall < .25) impactCamera.addScaledVector(details.normal, .25 - behindWall);
     }
@@ -287,7 +293,7 @@ export async function startSimulation({ aircraft, map, options, context, returnT
       if (renderPass) renderPass.scene = scene;
       t = hudTimer = accumulated = shake = automatic = 0;
       load = 1;
-      oldVelocity = impactLocation = impactCamera = undefined;
+      oldVelocity = impactLocation = impactCamera = breachFace = undefined;
       paused = slow = false;
       control.throttle = commandZero.throttle;
       control.slider.value = String(Math.round(control.throttle * 100));
@@ -357,7 +363,7 @@ export async function startSimulation({ aircraft, map, options, context, returnT
     const surface = other.surface ?? (other.type === 'terrain' ? ground : other.section ? 'Structure' : 'Debris');
     craft.hit(source.part, impulse, contact, t, false, {
       surface, velocity: source.part.entryVelocity, relative: contactVelocity, normal, normalImpulse,
-      solid: other.type === 'terrain' || !!other.section, structure: !!other.section,
+      solid: other.type === 'terrain' || !!other.section, structure: !!other.section, frangible: !!other.section?.breachable,
     });
   }
 
@@ -387,12 +393,14 @@ export async function startSimulation({ aircraft, map, options, context, returnT
       part.entryVelocity.copy(body.linvel());
       part.entrySpin.copy(body.angvel());
       part.entryCenter.copy(body.worldCom());
+      part.entryPointSpeed = part.entryVelocity.length() + part.entrySpin.length() * part.contactRadius;
       if (!body.isSleeping()) environment.buoyancy(part.physics);
       if (!part.waterImpact) continue;
       craft.hit(part, part.waterImpact.impulse, part.waterImpact.splash, t, true,
         { velocity: part.waterImpact.velocity, normal: UP });
       part.waterImpact = undefined;
     }
+    environment.damage.breach?.ahead(craft, t);
     physics.step(onContact);
     const velocity = vec(craft.root.physics.body.linvel());
     if (oldVelocity) {
@@ -440,7 +448,12 @@ export async function startSimulation({ aircraft, map, options, context, returnT
       if (impactCamera && impactLocation.distanceToSquared(position) < (length * 15) ** 2) {
         const offset = position.distanceTo(impactLocation);
         const frameScale = (length + Math.min(offset, length * 4) * .47) * Math.max(1, .85 / camera.aspect);
-        nextAim.lerp(impactLocation, .45);
+        if (breachFace && t < focusThrough) {
+          // Stay outside the wall while the aircraft occupies the opening.
+          nextAim.copy(impactLocation).addScaledVector(breachFace, 1.4).addScaledVector(UP, length * .025);
+        } else {
+          nextAim.lerp(impactLocation, .45);
+        }
         nextAim.y = Math.max(nextAim.y, environment.height(nextAim.x, nextAim.z) + .95, environment.water ? .9 : -10000);
         desired.copy(nextAim).addScaledVector(impactCamera, frameScale);
         const view = desired.clone().sub(nextAim);

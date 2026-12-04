@@ -1,6 +1,8 @@
 import { BoxGeometry, CanvasTexture, Color, MathUtils, Mesh, MeshStandardMaterial, RepeatWrapping, SRGBColorSpace, Quaternion, Vector3 } from 'three';
 import { ShardPool } from './shards.js';
 import { RAPIER } from './physics.js';
+import { TowerBatches, repeatInstancedFacade } from './towerBatches.js';
+import { TowerBreach } from './towerBreach.js';
 
 const { clamp } = MathUtils;
 const vector = (array) => new Vector3(...array);
@@ -26,6 +28,10 @@ export class SceneryDamage {
     this.fractures = new Map();
     this.overhangs = [];
     this.materials = new Map();
+    if (world.map === 'city') {
+      this.towers = new TowerBatches(world.scene);
+      this.breach = new TowerBreach(world, this);
+    }
     this.shards = new ShardPool(world.scene, world.physics, new BoxGeometry(1, 1, 1), world.material('#ffffff'), 28);
     this.shardSize = new Vector3();
     this.shardSpin = new Vector3();
@@ -61,15 +67,18 @@ export class SceneryDamage {
       const atlas = new CanvasTexture(canvas);
       atlas.colorSpace = SRGBColorSpace;
       atlas.wrapS = atlas.wrapT = RepeatWrapping;
-      atlas.anisotropy = 8;
+      atlas.anisotropy = this.world.lowQuality ? 1 : 4;
       const material = new MeshStandardMaterial({ color: new Color(section.color).lerp(new Color('#dce1dd'), .58),
-        roughness: .31, metalness: .60, map: atlas, emissiveMap: atlas,
-        emissive: new Color('#a99b86'), emissiveIntensity: .17 });
+        roughness: .31, metalness: .60, map: atlas,
+        emissiveMap: this.world.lowQuality ? null : atlas,
+        emissive: new Color('#a99b86'), emissiveIntensity: this.world.lowQuality ? .036 : .17 });
       this.world.prepareMaterial(material);
+      repeatInstancedFacade(material);
       this.materials.set(key, material);
     }
     section.facadeMaterial = this.materials.get(key);
     this.clad(section.mesh, section.facadeMaterial, section.color);
+    if (section.breachable) this.towers.addFloor(section);
   }
 
   clad(mesh, facade, color) {
@@ -91,7 +100,12 @@ export class SceneryDamage {
 
   chip(section, hit, incoming, small) {
     const world = this.world;
-    if (world.time - (section.chipAt ?? -10) < .12 || (section.nicks ?? 0) >= 9 || !section.mesh.visible) return;
+    if (world.time - (section.chipAt ?? -10) < .12 || (section.nicks ?? 0) >= 9 || (!section.mesh.visible && !section.instance)) return;
+    if (section.instance) {
+      this.towers.remove(section);
+      section.mesh.visible = true;
+      world.scene.add(section.mesh);
+    }
     section.chipAt = world.time;
     section.nicks = (section.nicks ?? 0) + 1;
     const face = faceAt(hit, section);
@@ -118,9 +132,16 @@ export class SceneryDamage {
   tile(section) {
     const world = this.world;
     const center = section.mesh.position;
-    const cuts = section.size.map((length, axis) => length > (axis === 1 ? 10 : 20) ? 3 : 2);
+    const cuts = section.breachable
+      ? [4, section.size[1] >= 24 ? 3 : 2, 4]
+      : section.size.map((length, axis) => length > (axis === 1 ? 10 : 20) ? 3 : 2);
     const size = section.size.map((length, axis) => length / cuts[axis]);
     section.cells = [];
+    if (section.breachable) {
+      section.cellShape = new RAPIER.Cuboid(...size.map((length) => length * .5));
+      section.cellRadius = Math.hypot(...size) * .5;
+      section.cellGeometry = new BoxGeometry(...size);
+    }
     for (let i = 0; i < cuts[0]; i++) {
       for (let j = 0; j < cuts[1]; j++) {
         for (let k = 0; k < cuts[2]; k++) {
@@ -129,18 +150,23 @@ export class SceneryDamage {
             center.y + (j + .5 - cuts[1] * .5) * size[1],
             center.z + (k + .5 - cuts[2] * .5) * size[2],
           ];
-          const mesh = new Mesh(new BoxGeometry(...size), world.material(section.color));
-          this.clad(mesh, section.facadeMaterial, section.color);
+          const mesh = new Mesh(section.cellGeometry ?? new BoxGeometry(...size), world.material(section.color));
+          if (!section.cellGeometry || !section.cells.length) this.clad(mesh, section.facadeMaterial, section.color);
+          else mesh.material = section.cells[0].mesh.material;
           mesh.position.set(...coordinates);
           mesh.updateMatrix();
           mesh.matrixAutoUpdate = false;
           mesh.castShadow = mesh.receiveShadow = true;
-          world.scene.add(mesh);
-          const cell = { mesh, size, section };
+          if (!section.breachable) world.scene.add(mesh);
+          const cell = { mesh, size, section, core: (i === 1 || i === 2) && (k === 1 || k === 2) };
           cell.physics = world.physics.addFixed(edge(size), coordinates, { type: 'section', section, cell });
           section.cells.push(cell);
         }
       }
+    }
+    if (section.breachable) {
+      this.towers.remove(section);
+      this.towers.add(section.cells, section.facadeMaterial);
     }
     world.physics.remove(section.physics);
     section.physics = undefined;
@@ -155,7 +181,7 @@ export class SceneryDamage {
     const severity = impulse / scale;
     const position = hit ?? (cell?.mesh ?? section.mesh).position;
     if (severity < (small ? .02 : .10)) return;
-    if ((small || severity < .83) && !cell?.queued) {
+    if ((small || severity < .83 || (section.breachable && source.part)) && !cell?.queued) {
       this.chip(cell ?? section, position, incoming, small);
       return;
     }
@@ -190,11 +216,14 @@ export class SceneryDamage {
       drift.addScaledVector(incoming, .11).y += i % 2 ? -.7 : .4;
       this.pending.push({ piece, velocity: drift, at: world.time + i * .047 + .025 });
     }
-    if (aircraft && count >= 5 && section.above && !section.overhangQueued && this.overhangs.length < 4) {
-      section.overhangQueued = true;
-      this.overhangs.push({ base: section, section: section.above, point: position.clone(), at: world.time + .39 });
-    }
+    if (aircraft && count >= 5) this.queueOverhang(section, position, .39);
     world.effects.impact(position, Math.min(1.5, .34 + severity * .28), 'dust');
+  }
+
+  queueOverhang(section, position, delay) {
+    if (!section.above || section.overhangQueued || this.overhangs.length >= 4) return;
+    section.overhangQueued = true;
+    this.overhangs.push({ base: section, section: section.above, point: position.clone(), at: this.world.time + delay });
   }
 
   stageFractures() {
@@ -209,6 +238,32 @@ export class SceneryDamage {
     this.fracture(section, position, incoming, severity, aircraft);
   }
 
+  releaseCell(piece, velocity, time, through = false) {
+    const { world } = this;
+    const object = piece.physics;
+    if (piece.section.breachable) {
+      this.towers.remove(piece);
+      if (piece.released) return;
+      if (world.fragments.length + (through ? this.pending.length : 0) >= MAX_CHUNKS) {
+        world.physics.remove(object);
+        piece.released = true;
+        piece.mesh.visible = false;
+        return;
+      }
+      piece.mesh.geometry = piece.mesh.geometry.clone();
+      piece.mesh.visible = true;
+      if (!piece.mesh.parent) world.scene.add(piece.mesh);
+      if (piece.core) piece.mesh.material = world.material('#665f57');
+    }
+    piece.mesh.matrixAutoUpdate = true;
+    const p = piece.mesh.position;
+    const spin = new Vector3(.7 + p.z % .8, .23 + p.y % .79, -.30 + p.x % .8);
+    object.collider.setHalfExtents(this.shardSize.set(...piece.size).multiplyScalar(.47));
+    world.physics.mobilizeScenery(object, piece.size[0] * piece.size[1] * piece.size[2] * 9, velocity, spin, through);
+    piece.released = true;
+    world.fragments.push({ object, mesh: piece.mesh, born: time });
+  }
+
   update(time) {
     const { world } = this;
     // Release at most two cells per tick so simultaneous façade hits cannot flood the solver.
@@ -221,14 +276,7 @@ export class SceneryDamage {
         continue;
       }
       remaining--;
-      const object = piece.physics;
-      piece.mesh.matrixAutoUpdate = true;
-      const p = piece.mesh.position;
-      const spin = new Vector3(.7 + p.z % .8, .23 + p.y % .79, -.30 + p.x % .8);
-      object.collider.setHalfExtents(this.shardSize.set(...piece.size).multiplyScalar(.47));
-      world.physics.mobilizeScenery(object, piece.size[0] * piece.size[1] * piece.size[2] * 9, velocity, spin);
-      piece.released = true;
-      world.fragments.push({ object, mesh: piece.mesh, born: time });
+      this.releaseCell(piece, velocity, time);
     }
     this.pending.length = waiting;
     this.overhangs = this.overhangs.filter(({ base, section, point, at }) => {

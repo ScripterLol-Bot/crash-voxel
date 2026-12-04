@@ -5,7 +5,7 @@ import {
 
 const UP = new Vector3(0, 1, 0);
 const palette = Object.fromEntries(Object.entries({
-  flame: '#ff7739', spark: '#ffc382', smoke: '#343b42', dust: '#a4947e',
+  flame: '#ff7739', spark: '#ffc382', smoke: '#343b42', dust: '#a4947e', glass: '#b8e4f0', grit: '#777d83',
   spray: '#d2e7f0', vapor: '#d2dae1', burner: '#7ba9ff', embers: '#ff3214',
 }).map(([key, color]) => [key, new Color(color)]));
 
@@ -82,6 +82,7 @@ export class FlightParticles {
     this.clock = new Map();
     this.direction = new Vector3();
     this.viewPoint = new Vector3();
+    this.breachOrigin = new Vector3();
     this.tangent = new Vector3();
     this.seed = 10571;
     this.emitted = 0;
@@ -163,6 +164,24 @@ export class FlightParticles {
     }
   }
 
+  breach(position, normal, incoming, strength) {
+    this.audio.impact(strength, strength > .75 ? 'break' : 'scrape');
+    const count = Math.min(this.burstLimit - this.impactBurst, Math.ceil(8 + strength * 15));
+    this.impactBurst += count;
+    const origin = this.breachOrigin.copy(position).addScaledVector(normal, .7);
+    const drift = this.direction.copy(incoming).addScaledVector(normal, -incoming.dot(normal)).multiplyScalar(.13);
+    for (let i = 0; i < count; i++) {
+      const flake = i % 3 === 0;
+      const outward = i % 4 !== 3;
+      const launch = outward ? 5 + strength * 8 : -4 - strength * 9;
+      drift.addScaledVector(normal, launch);
+      this.emit(flake ? 'glass' : 'grit', outward ? origin : position, drift, 6 + strength * 14,
+        flake ? .52 : 1.07 + strength * .44, flake ? .28 : 1.6 + strength * 1.25, flake ? -.12 : 3.1,
+        flake ? -11 : .17, flake ? .78 : .55, flake, true);
+      drift.addScaledVector(normal, -launch);
+    }
+  }
+
   waterEntry(position, velocity, strength) {
     this.audio.impact(strength, 'water');
     const direction = this.direction.copy(velocity).multiplyScalar(.24);
@@ -221,6 +240,7 @@ export class FlightParticles {
     const { active, sorted } = this;
     sorted.length = 0;
     const projection = camera.projectionMatrix.elements;
+    const drag = Math.exp(-dt * .39), smokeDrag = Math.exp(-dt * .71);
     let live = 0;
     for (const item of active) {
       item.age += dt;
@@ -230,7 +250,7 @@ export class FlightParticles {
       }
       active[live++] = item;
       item.position.addScaledVector(item.velocity, dt);
-      item.velocity.multiplyScalar(Math.exp(-dt * (item.type === 'smoke' ? .71 : .39)));
+      item.velocity.multiplyScalar(item.type === 'smoke' ? smokeDrag : drag);
       item.velocity.y += item.gravity * dt;
       const projected = this.viewPoint.copy(item.position).applyMatrix4(camera.matrixWorldInverse);
       item.depth = -projected.z;
@@ -262,7 +282,7 @@ export class FlightParticles {
       const { position, type, seed, age, life, opacity, roll, spin, diameter } = item;
       const i = count++;
       const rgb = palette[type];
-      const power = seed < 0 ? (type === 'spark' ? 2.7 : 3.8) : 1;
+      const power = seed < 0 ? ((type === 'spark' || type === 'glass') ? 2.7 : 3.8) : 1;
       center.setXYZ(i, position.x, position.y, position.z);
       plumeColor.setXYZ(i, rgb.r * power, rgb.g * power, rgb.b * power);
       plume.setXYZW(i, diameter, opacity * (1 - age / life) ** (seed < 0 ? 1.03 : .70), roll + age * spin, seed);

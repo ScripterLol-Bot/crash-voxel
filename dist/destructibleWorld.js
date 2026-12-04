@@ -196,7 +196,10 @@ export class Environment {
     this.makeTerrain();
     if (map === 'city' || map === 'coast') this.makeWater();
     if (map === 'coast') this.makeAirport();
-    if (map === 'city') this.makeCity();
+    if (map === 'city') {
+      this.makeCity();
+      this.damage.towers.commit();
+    }
     if (map === 'alpine') this.makeAlpine();
     if (map === 'basin') buildCinderBasin(this, hash);
     this.commitBatches();
@@ -457,6 +460,7 @@ export class Environment {
             const taper = 1 - Math.pow(k / levels, 2.3) * (landmark ? .27 : .12);
             const section = this.section([cx, ground + (k + .5) * floor, cz],
               [width * taper, floor - .055, depth * taper], color, 'glass', 1.20);
+            section.breachable = true;
             this.damage.facade(section, Math.abs(i * 43 + j * 19 + k));
             if (previous) previous.above = section;
             previous = section;

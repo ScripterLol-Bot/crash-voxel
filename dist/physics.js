@@ -8,6 +8,7 @@ const FREE = 0x00040007;
 const SHARD = 0x00080002;
 const WORLD = 0x0002000D;
 const SCENERY_DEBRIS = 0x00040003;
+const BREACH_DEBRIS = 0x00080002;
 const ROTATION = { x: 0, y: 0, z: 0, w: 1 };
 let initialized;
 
@@ -58,7 +59,7 @@ class Physics {
     return object;
   }
 
-  mobilizeScenery(object, mass, velocity, spin) {
+  mobilizeScenery(object, mass, velocity, spin, through = false) {
     const { body, collider } = object;
     body.setBodyType(RAPIER.RigidBodyType.Dynamic, true);
     body.setLinvel(velocity, true);
@@ -68,8 +69,10 @@ class Physics {
     collider.setMass(mass);
     collider.setFriction(.78);
     collider.setRestitution(.10);
-    collider.setCollisionGroups(SCENERY_DEBRIS);
-    collider.setActiveEvents(RAPIER.ActiveEvents.CONTACT_FORCE_EVENTS);
+    // The breach already exchanged momentum with the aircraft, so these loose panels
+    // only collide with the world. Other masonry chunks retain their usual contacts.
+    collider.setCollisionGroups(through ? BREACH_DEBRIS : SCENERY_DEBRIS);
+    collider.setActiveEvents(through ? RAPIER.ActiveEvents.NONE : RAPIER.ActiveEvents.CONTACT_FORCE_EVENTS);
     collider.setContactForceEventThreshold(9600);
     body.recomputeMassPropertiesFromColliders();
     object.type = 'fragment';
@@ -126,7 +129,9 @@ class Physics {
           || a.type === 'shard' || b.type === 'shard'
           || (a.part?.attached && b.part?.attached)) return;
       const impulse = event.totalForceMagnitude() * STEP;
-      if (impulse < 80) return;
+      // Support forces from settled wreckage cannot pass the damage or scrape
+      // thresholds. Skip the manifold query for stationary airframe/world pairs.
+      if (impulse < 80 || (!b.mass && a.part?.entryPointSpeed < 3) || (!a.mass && b.part?.entryPointSpeed < 3)) return;
       let point, normal, normalImpulse = 0, depth = Infinity;
       this.world.contactPair(a.collider, b.collider, (manifold, flipped) => {
         for (let i = 0; i < manifold.numContacts(); i++) normalImpulse += Math.max(0, manifold.contactImpulse(i));

@@ -21,6 +21,8 @@ crash-voxel/
 │   ├── cinderBasin.js
 │   ├── destructibleWorld.js
 │   ├── sceneryDamage.js
+│   ├── towerBatches.js
+│   ├── towerBreach.js
 │   ├── shards.js
 │   ├── impactReport.js
 │   ├── occupants.js
@@ -86,7 +88,7 @@ Open **Settings → Graphics quality** and select **Low Quality** to reduce reso
 - A 120 Hz fixed step integrates gravity, aerodynamic forces, joint loads, suspension, and impacts. The wings model delayed stall and recovery separately on each side, with ground effect and propeller slipstream at low speed.
 - Impact impulse, approach speed, and contact direction drive damage. Loads travel through connected sections and fade with distance. Fuselage joints can compress under axial loads before they tear, and heavy contact absorbs excess rebound while preserving slide and rotation.
 - Harbor Point has a continuous taxiway, runway exits, stand markings, a graded apron, a container port, and a coastal town. Along the shoreline, buoyancy and drag build as each part enters the water, with separate splash, wake, and impact responses.
-- Glass District has lit façades, plazas, and river crossings. Small fragments chip the visible façade. Large collisions release nearby pieces in stages. Coldfall Range has a river, wooded slopes, rock bands, and snowfields. Cinder Basin has desert mesas, a dry wash, a test runway, and range facilities.
+- Glass District has lit façades, plazas, and river crossings. Hard strikes can perforate individual façade sections and bend or tear the parts of the aircraft that meet them. Tower cores resist more strongly, and slower contacts can chip or stop at the surface. Intact floors and fracture cells render in spatial instance batches. Coldfall Range has a river, wooded slopes, rock bands, and snowfields. Cinder Basin has desert mesas, a dry wash, a test runway, and range facilities.
 - Three.js renders metallic and roughness materials, cascaded shadows, procedural cloud layers, water, bloom, and four camera modes. Audio uses oscillators and filtered noise. Spoken warnings use the browser’s speech synthesis when available.
 - Impact Analysis records four seconds of simulation after a substantial impact. Open it from the flight view during recording or once it is ready. The report includes speed, pitch, peak deceleration, impact impulse, structural damage, and an event timeline. The fictional occupant model uses each occupied cabin zone’s recorded acceleration, deformation, damage, and exposure to fire or water. The per-zone and overall counts are repeatable for the same flight data.
 

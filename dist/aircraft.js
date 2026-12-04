@@ -122,7 +122,7 @@ export async function loadAircraft({ scene, physics, spec, spawn, prepareMateria
     });
     const size = bounds.getSize(new Vector3());
     const part = { id, role, name: nameFor(id), offset, node, controls, materials, physics: physicsObject,
-      size, hullPoints, skin, mass, dragArea: Math.max(.35, size.x * size.y), health: 1, attached: true, burning: false, burnAge: 0,
+      size, hullPoints, skin, mass, contactRadius: size.length() * .51, dragArea: Math.max(.35, size.x * size.y), health: 1, attached: true, burning: false, burnAge: 0,
       fuel: role === 'engine' ? .55 : role === 'wing' && id.includes('inner') ? 1 : 0,
       entryVelocity: new Vector3(), entrySpin: new Vector3(), entryCenter: new Vector3(), jointLoad: 0, power: 0,
       buckledHull: hullPoints ? new Float32Array(hullPoints.length) : undefined,
@@ -288,8 +288,15 @@ class Aircraft {
     const normal = contact.normal ?? relative.clone().normalize().negate();
     const { speed, normalSpeed, slideSpeed, shock } = resolveCrashLoad(part, this.spec.mass,
       impulse, contact.normalImpulse, relative, normal, water);
-    if (!Number.isFinite(shock) || time < part.impactAt + .05) return;
-    if (shock < 4.2) {
+    const penetration = contact.penetration ?? 0;
+    if (!Number.isFinite(shock)) return;
+    // A blocked cut can hit a solid core cell in the same tick that a façade
+    // cell broke. The damage cooldown must not suppress solid contact damping.
+    if (contact.frangible && normalSpeed > 13 && shock > 6 && part.role !== 'gear') {
+      this.absorbRebound(part, normal, normalSpeed, time);
+    }
+    if (!penetration && time < part.impactAt + .05) return;
+    if (shock < 4.2 && !penetration) {
       if (!water && slideSpeed > 9 && impulse > part.physics.mass * .18 && time > (part.scrapeAt ?? -10) + .13) {
         part.scrapeAt = time;
         this.effects.contactBurst(position, normal, relative, clamp(slideSpeed / 85, .18, .85),
@@ -301,19 +308,21 @@ class Aircraft {
     const details = { type: 'contact', time, impulse, inward: normalSpeed,
       section: part.name, surface: water ? 'Water' : contact.surface ?? 'Ground',
       speed: (contact.velocity ?? relative).length(), pitch: Math.asin(clamp(this.entryForward?.y ?? 0, -1, 1)) * 180 / Math.PI,
-      direction: relative.clone(), normal: normal.clone(), water,
+      direction: relative.clone(), normal: normal.clone(), water, penetration,
     };
-    if (part.attached && shock >= (part.role === 'gear' ? 11 : 8) && !this.firstImpact) {
+    if (part.attached && (penetration || shock >= (part.role === 'gear' ? 11 : 8)) && !this.firstImpact) {
       this.firstImpact = true;
-      this.effects.majorImpact(position, Math.min(1.25, shock / 32), details);
+      const cameraStrength = penetration ? Math.max(shock / 32, Math.min(.86, normalSpeed / 160)) : shock / 32;
+      this.effects.majorImpact(position, Math.min(1.25, cameraStrength), details);
     }
-    if (shock >= 7) this.onEvent?.(details);
-    if (!water) this.effects.contactBurst(position, normal, relative, clamp(shock / 37, .15, 1.32),
+    if (shock >= 7 || penetration) this.onEvent?.(details);
+    if (penetration) this.onEvent?.({ type: 'breach', section: part.name, cells: penetration, time });
+    if (!water && !penetration) this.effects.contactBurst(position, normal, relative, clamp(shock / 37, .15, 1.32),
       contact.structure ? 'structure' : contact.solid ? 'ground' : 'metal');
-    if (!water && contact.solid && part.role !== 'gear' && normalSpeed > 24 && shock > 22) {
+    if (!water && contact.solid && !contact.frangible && part.role !== 'gear' && normalSpeed > 24 && shock > 22) {
       this.absorbRebound(part, normal, normalSpeed, time);
     }
-    const hit = { point: position, normal, speed, shock, due: time, water, direct: true };
+    const hit = { point: position, normal, speed, shock, due: time, water, direct: true, penetration };
     this.absorbLoad(part, hit, time);
     if (shock >= 15) transmitCrashLoad(part, hit, this.spec.length);
   }
@@ -341,8 +350,10 @@ class Aircraft {
 
   absorbLoad(part, hit, time) {
     const { point, normal, shock, speed, water, direct } = hit;
+    const cuttingWing = direct && hit.penetration && part.role === 'wing';
     const strength = fracture[part.role] * this.spec.durability;
-    const damage = Math.min(1.12, .47 * (shock / (29 * strength)) ** 1.25);
+    const damage = Math.min(1.12, .47 * (shock / (29 * strength)) ** 1.25
+      + (cuttingWing ? Math.min(.42, hit.penetration * shock * .022) : 0));
     const body = part.physics.body;
     const center = vec(body.worldCom());
     const crease = direct ? point : center.clone().addScaledVector(normal, -Math.max(.55, part.size.z * .28));
@@ -353,14 +364,17 @@ class Aircraft {
     const moment = clamp(point.clone().sub(anchor).cross(normal).length() / Math.max(.6, part.size.length() * .52), 0, 1);
     const axial = part.seamAxis ? Math.abs(part.seamAxis.clone().applyQuaternion(rotation).dot(normal)) : 0;
     const strengthAtJoint = (jointStrength[part.id] ?? jointStrength[part.role] ?? .82) * this.spec.durability;
-    part.jointLoad += (shock / 33) * (.55 + .43 * moment + .21 * axial) / strengthAtJoint;
+    part.jointLoad += (shock / (cuttingWing ? 23 : 33)) * (.55 + .43 * moment + .21 * axial) / strengthAtJoint;
     if (!part.yield && !water && axial > .64 && part.jointLoad > .78 && part.seamTravel > .12) {
       const joint = this.physics.yieldSeam(part.parent.physics, part.physics, part.parentAnchor,
         part.jointAnchor, part.seamAxis, part.seamTravel);
       part.yield = { joint, max: .025, since: time };
       this.onEvent?.({ type: 'yield', section: part.name, time });
     }
-    if (part.jointLoad > 1.20 || part.health < .23) {
+    if (cuttingWing) {
+      part.sparDamage = (part.sparDamage ?? 0) + Math.min(.78, hit.penetration * .105 + shock * .024) * (.77 + .40 * moment);
+    }
+    if (part.jointLoad > 1.20 || part.health < .23 || part.sparDamage >= 1) {
       if (!part.failure || shock > part.failure.shock) part.failure = hit;
       part.releaseAt ??= time + (part.yield ? .17 : .035);
     }
