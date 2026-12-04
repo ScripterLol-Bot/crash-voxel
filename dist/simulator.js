@@ -24,7 +24,7 @@ const RIGHT = new T.Vector3(1, 0, 0);
 const Z = new T.Vector3(0, 0, 1);
 const CAMERAS = ['Chase', 'Cinematic', 'Cockpit', 'Orbit'];
 
-function lighting(scene, camera, renderer, mode, map, lowQuality) {
+function lighting(scene, camera, renderer, mode, map, lowQuality, highQuality) {
   const color = new T.Color(mode === 'dusk' ? '#ffd0a9' : mode === 'day' ? '#fff5dd' : '#ffd2a0');
   const elevation = mode === 'day' ? .89 : mode === 'dusk' ? .085 : .31;
   const sun = new T.Vector3(-.94, elevation, .31).normalize();
@@ -56,7 +56,8 @@ function lighting(scene, camera, renderer, mode, map, lowQuality) {
   const sunlight = new T.DirectionalLight(color, mode === 'dusk' ? 1.3 : 2.3);
   sunlight.position.copy(sun).multiplyScalar(250);
   sunlight.castShadow = true;
-  sunlight.shadow.mapSize.set(1536, 1536);
+  const shadowResolution = highQuality ? 2048 : 1536;
+  sunlight.shadow.mapSize.set(shadowResolution, shadowResolution);
   sunlight.shadow.camera.near = .5;
   sunlight.shadow.camera.far = 8700;
   sunlight.shadow.bias = -.000003;
@@ -82,7 +83,7 @@ function lighting(scene, camera, renderer, mode, map, lowQuality) {
         const value = Math.sin(seed * 1.71 + offset * 5.66) * 45718.12;
         return value - Math.floor(value);
       };
-      const material = cloudMaterial(rand(5), cloudClock, mode === 'dusk');
+      const material = cloudMaterial(rand(5), cloudClock, mode === 'dusk', highQuality);
       const cloud = new T.Mesh(cloudGeometry, material);
       cloud.position.set((rand(0) - .5) * 18000, 1150 + layer * 1120 + rand(1) * 400, (rand(2) - .53) * 18000);
       cloud.scale.set(650 + rand(3) * 1400, 185 + rand(4) * 480, 1);
@@ -151,8 +152,9 @@ export async function startSimulation({ aircraft, map, options, context, returnT
   const canvas = get('surface');
   const flight = get('flight');
   const lowQuality = options.quality === 'low';
+  const highQuality = options.quality === 'high';
   const touchDevice = window.matchMedia('(pointer: coarse)').matches || navigator.maxTouchPoints > 1 && /iPad|Macintosh/.test(navigator.userAgent);
-  const tablet = options.quality === 'tablet' || touchDevice;
+  const tablet = options.quality === 'tablet' || (!highQuality && touchDevice);
   const mobileRender = tablet || lowQuality;
   const renderer = new T.WebGPURenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
   try {
@@ -213,9 +215,9 @@ export async function startSimulation({ aircraft, map, options, context, returnT
   function resize() {
     const width = Math.max(1, flight.clientWidth || window.innerWidth);
     const height = Math.max(1, flight.clientHeight || window.innerHeight);
-    const budget = tablet ? 880000 : 2700000;
+    const budget = tablet ? 880000 : highQuality ? 3700000 : 2700000;
     const native = Math.min(window.devicePixelRatio || 1, Math.sqrt(budget / (width * height)));
-    const pixelRatio = Math.max(.48, Math.min(lowQuality ? .67 : tablet ? 1 : 1.6, native * resolutionScale));
+    const pixelRatio = Math.max(.48, Math.min(lowQuality ? .67 : tablet ? 1 : highQuality ? 2 : 1.6, native * resolutionScale));
     renderer.setPixelRatio(pixelRatio);
     renderer.setSize(width, height, false);
     camera.aspect = width / height;
@@ -255,12 +257,12 @@ export async function startSimulation({ aircraft, map, options, context, returnT
       const next = { scene };
       try {
         next.physics = await createPhysics();
-        next.light = lighting(scene, camera, renderer, options.sun, map.id, mobileRender);
+        next.light = lighting(scene, camera, renderer, options.sun, map.id, mobileRender, highQuality);
         const prepareMaterial = () => {};
         next.effects = new FlightParticles(scene, audio, majorImpact, mobileRender);
         const kit = await loadSceneryKit(prepareMaterial);
         next.environment = new Environment({ map: map.id, scene, physics: next.physics,
-          prepareMaterial, effects: next.effects, sun: next.light.sun, lowQuality: mobileRender, kit });
+          prepareMaterial, effects: next.effects, sun: next.light.sun, lowQuality: mobileRender, highQuality, kit });
         next.craft = await loadAircraft({ scene, physics: next.physics, spec: aircraft, spawn: spawnFor(map.id),
           prepareMaterial, effects: next.effects, lowQuality: mobileRender, onEvent: (event) => report.record(event) });
         next.aero = new Aerodynamics(next.craft, options.weather === 'gusty', map.id);
@@ -280,7 +282,7 @@ export async function startSimulation({ aircraft, map, options, context, returnT
       updateFailures();
       displayParts(sortie.craft);
       post?.dispose();
-      post = mobileRender ? null : flightPost(renderer, scene, camera);
+      post = mobileRender ? null : flightPost(renderer, scene, camera, highQuality);
       t = hudTimer = accumulated = shake = automatic = 0;
       visualElapsed = 0;
       stats = { since: 0, frames: 0, submitted: 0, blocked: 0, physics: 0, visual: 0, gpu: 0, steps: 0 };
@@ -649,7 +651,7 @@ export async function startSimulation({ aircraft, map, options, context, returnT
       stats.frames++;
       if (blocked) stats.blocked++;
       if (now - stats.since >= 1600) {
-        canvas.dataset.performance = JSON.stringify({ profile: mobileRender ? 'tablet-or-low' : 'standard',
+        canvas.dataset.performance = JSON.stringify({ profile: highQuality ? 'high' : mobileRender ? 'tablet-or-low' : 'standard',
           pixels: canvas.width * canvas.height, fps: Math.round(stats.submitted * 1000 / (now - stats.since)),
           physicsMs: +(stats.physics / Math.max(1, stats.steps)).toFixed(2),
           renderCpuMs: +(stats.visual / Math.max(1, stats.submitted)).toFixed(2),

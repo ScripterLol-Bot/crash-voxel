@@ -138,6 +138,7 @@
     </header>
     <div class="failure-options">
       <button type="button" class="report-secondary" data-failure="engine">Fail one engine</button>
+      <button type="button" class="report-secondary" data-failure="flameout">Engine Flameout</button>
       <button type="button" class="report-secondary" data-failure="controls">Reduce control authority</button>
       <button type="button" class="report-secondary" data-failure="gear">Jam landing gear</button>
     </div>
@@ -218,8 +219,8 @@
     <header><div><span class="micro orange">FLIGHT DECK</span><h2>Simulation Settings</h2></div><button data-close aria-label="Close settings" class="icon-button"><svg><use href="#i-close"></use></svg></button></header>
     <label>Weather<select id="weather"><option value="clear">Clear air</option><option value="gusty">Gusts & shear</option></select></label>
     <label>Time of day<select id="sun"><option value="golden">Golden hour</option><option value="day">Daylight</option><option value="dusk">Dusk</option></select></label>
-    <label>Graphics quality<select id="quality"><option value="standard">Automatic</option><option value="tablet">Tablet</option><option value="low">Low Quality</option></select></label>
-    <p class="quality-description">Automatic uses the tablet renderer on touch devices. Tablet and Low Quality also work on desktop.</p>
+    <label>Graphics quality<select id="quality"><option value="standard">Automatic</option><option value="high">High</option><option value="tablet">Tablet</option><option value="low">Low Quality</option></select></label>
+    <p class="quality-description">High adds detailed cloud and water shaders, sharper shadows, and cinematic lighting. Automatic uses Tablet graphics on touch devices.</p>
     <label>Automatic impact camera<input id="auto-camera" type="checkbox" checked></label>
     <label>Flight mode<select id="failure-mode"><option value="free">Free flight</option><option value="random">Random failures</option></select></label>
     <p class="quality-description">Get one surprise fault per flight in Random failures mode.</p>

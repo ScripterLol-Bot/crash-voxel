@@ -1,4 +1,6 @@
 const labels = { controls: 'Reduced control authority', gear: 'Landing gear jammed' };
+const engineFailure = (kind) => kind === 'engine' || kind === 'flameout';
+const workingEngine = (part) => part.role === 'engine' && part.attached && !part.failed;
 
 export class FlightFailures {
   constructor(craft, mode, onFailure, random = Math.random) {
@@ -12,7 +14,7 @@ export class FlightFailures {
   available(kind) {
     const craft = this.craft;
     if (craft.wrecked) return false;
-    if (kind === 'engine') return craft.parts.some((part) => part.role === 'engine' && part.attached && !part.failed);
+    if (engineFailure(kind)) return craft.parts.some(workingEngine);
     if (kind === 'controls') return !craft.controlsFailed;
     if (kind === 'gear') return !craft.gearJammed && craft.parts.some((part) => part.role === 'gear' && part.attached);
     return false;
@@ -21,12 +23,13 @@ export class FlightFailures {
   trigger(kind, randomEngine = false) {
     if (!this.available(kind)) return;
     let message = labels[kind];
-    if (kind === 'engine') {
-      const engines = this.craft.parts.filter((part) => part.role === 'engine' && part.attached && !part.failed);
+    if (engineFailure(kind)) {
+      const engines = this.craft.parts.filter(workingEngine);
       const index = randomEngine ? Math.floor(this.random() * engines.length) : 0;
       const engine = engines[index];
       engine.failed = true;
-      message = engine.name + ' lost power';
+      engine.flameout = kind === 'flameout';
+      message = engine.name + (engine.flameout ? ' · Engine Flameout' : ' lost power');
     } else if (kind === 'controls') {
       this.craft.controlsFailed = true;
     } else {
@@ -40,7 +43,7 @@ export class FlightFailures {
   tick(time) {
     if (time < this.randomAt) return;
     this.randomAt = Infinity;
-    const available = ['engine', 'controls', 'gear'].filter((kind) => this.available(kind));
+    const available = ['engine', 'flameout', 'controls', 'gear'].filter((kind) => this.available(kind));
     if (available.length) this.trigger(available[Math.floor(this.random() * available.length)], true);
   }
 }

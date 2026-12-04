@@ -99,11 +99,11 @@ Import the GitHub repository and leave **Root Directory** at the repository root
 
 The **Controls** dialog lists gamepad mappings. Tap **Touch** in the flight toolbar to show the stick, throttle, and function buttons. If enabled in **Settings**, the tilt reference is captured when the simulator receives the first sensor reading after launch.
 
-**Automatic** uses the Tablet graphics profile on iPad and other touch-first devices. Tablet adjusts render resolution when frame rendering falls behind and uses simpler lighting, terrain, and water shading. Low Quality fixes resolution at a lower setting. All three options share the same collision geometry and fixed physics timestep.
+**Automatic** uses the Tablet graphics profile on iPad and other touch-first devices. Tablet adjusts render resolution when frame rendering falls behind and uses simpler lighting, terrain, and water shading. **High** adds cloud rim lighting, ocean glints and wave crests, higher-resolution shadows, and cinematic color grading. Low Quality fixes resolution at a lower setting.
 
 Add `?perf=1` to the game URL to enable local performance counters. After launching a flight, inspect the `data-performance` attribute on the `surface` canvas for frame submissions per second, render pixels, average physics step time, render preparation and submission time, and how often a previous GPU submission was still in flight.
 
-Open **Failures** in flight to cut power to one engine, reduce control authority, or jam the landing gear in its current position. Choose **Random failures** under **Settings → Flight mode** to get one surprise fault 25–55 seconds into the flight. Restarting clears all active faults.
+Open **Failures** in flight to cut power to one engine, trigger an **Engine Flameout**, reduce control authority, or jam the landing gear. A flameout immediately removes thrust from one working engine and adds drag. Choose **Random failures** under **Settings → Flight mode** to get one surprise fault 25–55 seconds into the flight. Restarting clears all active faults.
 
 ## How the simulation works
 

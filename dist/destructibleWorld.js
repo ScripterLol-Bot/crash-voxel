@@ -152,8 +152,8 @@ export const spawnFor = (map) => ({
 })[map].clone();
 
 export class Environment {
-  constructor({ map, scene, physics, prepareMaterial, effects, sun, kit, lowQuality = false }) {
-    Object.assign(this, { map, scene, physics, prepareMaterial, effects, sun, lowQuality, kit });
+  constructor({ map, scene, physics, prepareMaterial, effects, sun, kit, lowQuality = false, highQuality = false }) {
+    Object.assign(this, { map, scene, physics, prepareMaterial, effects, sun, lowQuality, highQuality, kit });
     this.time = 0;
     this.sections = [];
     this.fragments = [];
@@ -275,7 +275,7 @@ export class Environment {
     this.waterClock = uniform(0);
     const material = waterMaterial(this.waterClock, this.sun,
       new Color(this.map === 'city' ? '#2f5466' : '#2f7186'),
-      this.scene.fog?.color.clone() ?? new Color('#b7c8cf'), this.lowQuality);
+      this.scene.fog?.color.clone() ?? new Color('#b7c8cf'), this.lowQuality, this.highQuality);
     this.crater.mask(material, 'water');
     const water = new Mesh(geometry, material);
     water.position.y = SEA;

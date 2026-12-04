@@ -91,7 +91,7 @@ export class Aerodynamics {
       part.physics.body.resetTorques(false);
       part.aeroLoad = 0;
       if (part.role === 'engine') {
-        part.power = !part.attached ? 0 : part.failed ? damp(part.power, 0, 4.8, dt) : this.rpm * part.health;
+        part.power = !part.attached || part.flameout ? 0 : part.failed ? damp(part.power, 0, 4.8, dt) : this.rpm * part.health;
       }
     }
     for (const part of craft.parts) {
@@ -153,7 +153,8 @@ export class Aerodynamics {
         const thrust = spec.thrust / spec.engines * Math.pow(rpm, 1.66) * boost * lapse * curve;
         const wash = part.burning ? .40 : 1;
         force.copy(FORWARD).multiplyScalar(thrust * health * wash);
-        force.addScaledVector(local.clone().normalize(), -partialQ * part.dragArea * (.24 + (1 - health) * .36 + (part.failed && spec.prop ? .17 : 0)));
+        const windmillDrag = part.flameout ? (spec.prop ? .24 : .10) : part.failed && spec.prop ? .17 : 0;
+        force.addScaledVector(local.clone().normalize(), -partialQ * part.dragArea * (.24 + (1 - health) * .36 + windmillDrag));
       } else if (part.role !== 'gear' || craft.gear > .2) {
         const form = part.role === 'gear' ? .85 * craft.gear : .18 + Math.abs(this.alpha) * .58;
         const rampDrag = part.id === 'aft' ? craft.ramp * .23 : 0;
