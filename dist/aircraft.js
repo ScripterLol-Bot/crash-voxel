@@ -154,7 +154,10 @@ export async function loadAircraft({ scene, physics, spec, spawn, prepareMateria
     part.parent = parent;
     parent.children.push(part);
     const arm = parent.offset.clone().sub(part.offset);
-    part.jointAnchor = arm.clone().clamp(part.size.clone().multiplyScalar(-.34), part.size.clone().multiplyScalar(.34));
+    const mount = part.node.userData.mountAnchor;
+    part.jointAnchor = Array.isArray(mount) && mount.length === 3
+      ? new Vector3(mount[0], mount[2], -mount[1])
+      : arm.clone().clamp(part.size.clone().multiplyScalar(-.34), part.size.clone().multiplyScalar(.34));
     part.parentAnchor = part.jointAnchor.clone().sub(arm);
     part.physics.joint = physics.weld(parent.physics, part.physics, part.parentAnchor, part.jointAnchor);
     if (part.role === 'body' && parent.role === 'body') {
@@ -189,9 +192,17 @@ class Aircraft {
     this.buckleCursor = this.colliderCursor = this.nextHullUpdate = 0;
   }
 
+  get runningEngines() {
+    let count = 0;
+    for (const part of this.parts) {
+      if (part.role === 'engine' && part.attached && !part.failed) count++;
+    }
+    return count;
+  }
+
   control(action) {
     if (this.wrecked) return;
-    if (action === 'gear') this.gearGoal = 1 - this.gearGoal;
+    if (action === 'gear' && !this.gearJammed) this.gearGoal = 1 - this.gearGoal;
     if (action === 'flaps') this.flapSetting = (this.flapSetting + 1) % 4;
     if (action === 'brake') this.brakeGoal = 1 - this.brakeGoal;
     if (action === 'special' && this.spec.special === 'ramp') this.rampGoal = 1 - this.rampGoal;
@@ -211,9 +222,10 @@ class Aircraft {
     this.flaps = damp(this.flaps, this.flapSetting / 3, 3.0, dt);
     this.gear = damp(this.gear, this.gearGoal, 2.7, dt);
     this.airbrake = damp(this.airbrake, this.brakeGoal, 5.2, dt);
-    this.elevator = damp(this.elevator, this.wrecked ? 0 : command.pitch, 13, dt);
-    this.rudder = damp(this.rudder, this.wrecked ? 0 : command.yaw, 10, dt);
-    this.aileron = damp(this.aileron, this.wrecked ? 0 : command.roll, 9 + this.spec.roll * 5, dt);
+    const authority = this.wrecked ? 0 : this.controlsFailed ? .42 : 1;
+    this.elevator = damp(this.elevator, command.pitch * authority, 13, dt);
+    this.rudder = damp(this.rudder, command.yaw * authority, 10, dt);
+    this.aileron = damp(this.aileron, command.roll * authority, 9 + this.spec.roll * 5, dt);
     this.ramp = damp(this.ramp, this.rampGoal, 2, dt);
     this.contactCount = 0;
   }
@@ -325,6 +337,27 @@ class Aircraft {
     const hit = { point: position, normal, speed, shock, due: time, water, direct: true, penetration };
     this.absorbLoad(part, hit, time);
     if (shock >= 15) transmitCrashLoad(part, hit, this.spec.length);
+  }
+
+  towerExplosion(part, point, speed, opened, time) {
+    if (this.towerExploded || !part.attached || speed < 40) return false;
+    const share = part.role === 'body' ? 1 : part.role === 'wing' ? .6 : .4;
+    if (time - (this.lastTowerDamage ?? -Infinity) > .48) this.towerDamage = 0;
+    this.lastTowerDamage = time;
+    this.towerDamage += opened * share;
+    if (this.towerDamage < 3.4) return false;
+    this.towerExploded = true;
+    this.wrecked = true;
+    this.onEvent?.({ type: 'explosion', section: part.name, time });
+
+    // Keep the visible aftermath tied to nearby fuel-bearing parts.
+    const range = Math.max(6, this.spec.length * .49);
+    for (const item of this.parts) {
+      if (!item.attached || item.fuel <= .08) continue;
+      const location = vec(item.physics.body.worldCom());
+      if (location.distanceToSquared(point) <= range * range) this.ignite(item, location, 1, time, false);
+    }
+    return true;
   }
 
   absorbRebound(part, normal, normalSpeed, time) {
@@ -527,7 +560,7 @@ class Aircraft {
           link.rotation.x = part.attached ? (1 - this.gear) * 1.37 : 0;
           link.position.y = part.compression || 0;
         }
-        if (name.includes('prop')) link.rotation.z += (16 + rpm * 83) * dt * side;
+        if (name.includes('prop')) link.rotation.z += (part.failed ? 16 * part.power : 16 + rpm * 83) * dt * side;
         if (name.includes('ramp')) link.rotation.x = -this.ramp * .77;
       }
     }

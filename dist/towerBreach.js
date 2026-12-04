@@ -128,6 +128,20 @@ export class TowerBreach {
       surface: 'Tower façade', normal, normalImpulse: impulse, relative: incoming,
       velocity: incoming, structure: true, penetration: opened,
     });
+    if (craft.towerExplosion(part, contact, speed, opened, time)) {
+      // The collider witness may be deep inside a damaged floor. Vent through the outside face.
+      const local = contact.clone().sub(section.mesh.position);
+      let exit = Infinity;
+      for (let axis = 0; axis < 3; axis++) {
+        const direction = normal.getComponent(axis);
+        if (Math.abs(direction) < .01) continue;
+        const edge = Math.sign(direction) * section.size[axis] * .5;
+        exit = Math.min(exit, (edge - local.getComponent(axis)) / direction);
+      }
+      const vent = contact.clone().addScaledVector(normal, Math.max(0, exit) + 2);
+      this.world.effects.towerFlash(vent, normal, incoming, clamp(speed / 88, .95, 1.55));
+      this.damage.damageOpening(section, contact, normal);
+    }
     if (impulse > 100) this.world.effects.breach(contact, normal, incoming, clamp(spent / energy * 2.4, .27, 1.2));
     return opened;
   }

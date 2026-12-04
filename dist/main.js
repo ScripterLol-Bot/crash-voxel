@@ -6,7 +6,7 @@ const maps = [
   { id: 'alpine', name: 'Coldfall Range', description: 'Snowfields and ravines', icon: 'mountain', position: '100%' },
   { id: 'basin', name: 'Cinder Basin', description: 'Desert mesas and a test airstrip', icon: 'runway' },
 ];
-const preferences = { aircraft: 'atlas', map: 'coast', weather: 'clear', sun: 'golden', quality: 'standard', autoCamera: true, sound: true };
+const preferences = { aircraft: 'atlas', map: 'coast', weather: 'clear', sun: 'golden', quality: 'standard', failures: 'free', autoCamera: true, sound: true };
 try {
   const saved = JSON.parse(localStorage.getItem('faultline-flight') || '{}');
   for (const key of Object.keys(preferences)) {
@@ -26,7 +26,7 @@ let roster = [];
 let simulation;
 let tiltEnabled = false;
 
-for (const [key, id] of [['weather', 'weather'], ['sun', 'sun'], ['quality', 'quality'], ['autoCamera', 'auto-camera'], ['sound', 'sound']]) {
+for (const [key, id] of [['weather', 'weather'], ['sun', 'sun'], ['quality', 'quality'], ['failures', 'failure-mode'], ['autoCamera', 'auto-camera'], ['sound', 'sound']]) {
   const control = get(id);
   const property = control.type === 'checkbox' ? 'checked' : 'value';
   control[property] = preferences[key];
@@ -43,6 +43,7 @@ function updateFlightPlan() {
   get('hero-location').textContent = map?.name ?? '';
   get('plan-weather').textContent = get('weather').selectedOptions[0]?.text ?? '';
   get('plan-quality').textContent = get('quality').selectedOptions[0]?.text ?? '';
+  get('plan-failures').textContent = get('failure-mode').selectedOptions[0]?.text ?? '';
   if (!plane) return;
   get('plan-image').src = './assets/' + plane.id + '.png';
   get('plan-image').hidden = false;

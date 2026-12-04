@@ -178,6 +178,64 @@ def detail_shell(spec, parts, profiles, paint, accent, glass, metal):
                  (0, -.89 * radius, 1.19 * radius), .022 * radius, metal)
 
 
+def wing_mount_point(spec, x):
+    span, radius = spec["span"], spec["radius"]
+    root, tip, sweep = spec["wingRoot"], spec["wingTip"], spec["sweep"]
+    stations = [
+        (.1625, .19, .79, .11),
+        (.25, .45, .58, .21),
+        (.422, .82, .37, .43),
+        (.50, 1, tip / root, .59),
+    ]
+    fraction = abs(x) / span
+    low, high = next((a, b) for a, b in zip(stations, stations[1:]) if a[0] <= fraction <= b[0])
+    blend = (fraction - low[0]) / (high[0] - low[0])
+    sweep_ratio, chord_ratio, rise = (a + (b - a) * blend for a, b in zip(low[1:], high[1:]))
+    chord = root * chord_ratio
+    wing_z = radius * (.63 if spec.get("highWing") else -.24)
+    return Vector((x, root * .46 - sweep * sweep_ratio - chord * .30, wing_z + rise * radius + chord * .028))
+
+
+def mount_engine(spec, engine, rear, skin):
+    origin = engine.location
+    radius, length = spec["radius"], spec["length"]
+    er, el = spec["engineRadius"], spec["engineLength"]
+    if spec["engines"] == 1:
+        target = Vector((0, length * .451, -radius * .15))
+        base = Vector((0, -el * .32, 0))
+        target -= origin
+        # The nose cowling and mount overlap inside the forward bulkhead.
+        loft("Nose engine fairing", [(target.y - el * .10, er * .73, er * .77, 0),
+             (base.y, er * .70, er * .72, 0), (.035 * el, er * .90, er * .89, 0)], engine, [skin], count=24)
+    else:
+        if rear:
+            side = math.copysign(1, origin.x)
+            target = Vector((side * radius * .57, origin.y - el * .12, origin.z + radius * .18)) - origin
+            base = Vector((-side * er * .52, el * .12, er * .12))
+        else:
+            target = wing_mount_point(spec, origin.x) - origin
+            base = Vector((0, el * .14, er * .61))
+        mount_axis = (target - base).normalized()
+        across = mount_axis.cross(Vector((0, 1, 0))).normalized()
+        vertices = []
+        for center, width, fore, aft in [
+            (base, er * .34, el * .33, el * .37),
+            (base.lerp(target, .58), er * .27, el * .25, el * .31),
+            (target, er * .39, el * .18, el * .24),
+        ]:
+            for shift, lengthwise in [(-1, fore), (1, fore), (1, -aft), (-1, -aft)]:
+                point = center + across * (width * shift)
+                point.y += lengthwise
+                vertices.append(point)
+        faces = [(0, 1, 2, 3), (11, 10, 9, 8)]
+        for start in (0, 4):
+            for n in range(4):
+                m = (n + 1) % 4
+                faces.append((start + n, start + m, start + m + 4, start + n + 4))
+        mesh("Engine mounting pylon", vertices, faces, [skin], engine)
+    engine["mountAnchor"] = list(target)
+
+
 def build_aircraft(spec):
     radius, length, span = (spec[k] for k in ("radius", "length", "span"))
     is_jet = spec["id"] == "vortex"
@@ -312,9 +370,7 @@ def build_aircraft(spec):
              (el * -.565, er * .53, er * .52, 0)], engine, [inner], count=56, caps=False)
         oval("Dark inlet", engine, (0, el * .075, 0), (er * .74, el * .11, er * .74), inner)
         oval("Fan spinner", engine, (0, el * .31, 0), (er * .16, el * .20, er * .16), steel)
-        if not rear_engines and spec["engines"] > 1:
-            wing("Nacelle pylon", [(0, el * .14, el * .57, 0), (er * 1.44, -el * .07, el * .45, 0)],
-                 engine, skin, True, .09)
+        mount_engine(spec, engine, rear_engines, skin)
         if spec.get("prop"):
             prop = group("A_prop_" + label, engine, (0, el * .54, 0))
             for b in range(3):

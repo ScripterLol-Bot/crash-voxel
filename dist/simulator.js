@@ -12,6 +12,7 @@ import { Aerodynamics } from './aerodynamics.js';
 import { loadAircraft } from './aircraft.js';
 import { Environment, spawnFor } from './destructibleWorld.js';
 import { FlightParticles } from './particles.js';
+import { FlightFailures } from './flightFailures.js';
 import { FlightAudio } from './audio.js';
 import { InputControls } from './inputControls.js';
 import { ImpactReport } from './impactReport.js';
@@ -224,6 +225,24 @@ export async function startSimulation({ aircraft, map, options, context, returnT
   const commandZero = { pitch: 0, roll: 0, yaw: 0, throttle: aircraft.trimThrottle ?? .64, wheelBrake: false };
   const control = new InputControls({ canvas, actions: dispatch, tilt: options.tilt });
   const report = new ImpactReport(aircraft, map, events.signal, () => dispatch('restart'));
+  const failureDialog = get('failure-dialog');
+  const failureButtons = [...failureDialog.querySelectorAll('[data-failure]')];
+  const failureStatus = get('failure-status');
+
+  function updateFailures() {
+    const failures = sortie.failures;
+    const log = get('failure-log');
+    log.replaceChildren(...failures.history.map((message) => {
+      const item = document.createElement('li');
+      item.textContent = message;
+      return item;
+    }));
+    log.hidden = failures.history.length === 0;
+    get('failure-empty').hidden = !log.hidden;
+    for (const button of failureButtons) button.disabled = !failures.available(button.dataset.failure);
+    failureStatus.hidden = log.hidden;
+    failureStatus.textContent = failures.history.at(-1) ?? '';
+  }
 
   function resize() {
     const width = Math.max(1, flight.clientWidth || window.innerWidth);
@@ -278,6 +297,7 @@ export async function startSimulation({ aircraft, map, options, context, returnT
         next.craft = await loadAircraft({ scene, physics: next.physics, spec: aircraft, spawn: spawnFor(map.id),
           prepareMaterial, effects: next.effects, lowQuality, onEvent: (event) => report.record(event) });
         next.aero = new Aerodynamics(next.craft, options.weather === 'gusty', map.id);
+        next.failures = new FlightFailures(next.craft, options.failures, updateFailures);
       } catch (error) {
         destroyScene(next);
         throw error;
@@ -289,6 +309,8 @@ export async function startSimulation({ aircraft, map, options, context, returnT
       destroyScene(sortie);
       sortie = next;
       report.reset();
+      if (failureDialog.open) failureDialog.close();
+      updateFailures();
       displayParts(sortie.craft);
       if (renderPass) renderPass.scene = scene;
       t = hudTimer = accumulated = shake = automatic = 0;
@@ -329,6 +351,10 @@ export async function startSimulation({ aircraft, map, options, context, returnT
     if (action === 'back') returnToDeck();
     if (action === 'camera') setCamera((cameraMode + 1) % CAMERAS.length);
     if (action === 'pause') paused = !paused;
+    if (action === 'failures' && !building && !failureDialog.open) {
+      updateFailures();
+      failureDialog.showModal();
+    }
     if (action === 'touch') control.enableTouch(control.overlay.hidden);
     if (action === 'slow') {
       slow = automatic > 0 ? false : !slow;
@@ -377,6 +403,7 @@ export async function startSimulation({ aircraft, map, options, context, returnT
 
   function simulate(command) {
     const { craft, aero, environment, physics, effects } = sortie;
+    sortie.failures.tick(t);
     craft.actuate(command, STEP);
     tracking = aero.apply(command, t, STEP, environment);
     craft.entryForward = entryForward.copy(FORWARD).applyQuaternion(tracking.rotation);
@@ -415,7 +442,7 @@ export async function startSimulation({ aircraft, map, options, context, returnT
     environment.update(STEP);
     if (aircraft.id === 'vortex' && aero.rpm > .84 && t % .027 < STEP) {
       for (const part of craft.parts) {
-        if (part.role !== 'engine' || !part.attached || part.burning) continue;
+        if (part.role !== 'engine' || !part.attached || part.burning || part.failed) continue;
         const q = orientation(part.physics.body);
         const back = Z.clone().applyQuaternion(q);
         const exit = vec(part.physics.body.translation()).addScaledVector(back, aircraft.engineLength * .61);
@@ -529,7 +556,7 @@ export async function startSimulation({ aircraft, map, options, context, returnT
     const warning = terrainWarning ? 'PULL UP' : aero.stall && craft.contactCount === 0 ? 'STALL' : '';
     const wreck = cameraMode === 1 && impactLocation ? '' : 'AIRFRAME LOST · R TO RESTART';
     setAlert(building && t > 0 ? 'RESETTING FLIGHT' : paused ? 'PAUSED' : craft.wrecked ? wreck : warning);
-    if (!paused && !craft.wrecked) audio.warning(warning);
+    if (!paused && !failureDialog.open && !craft.wrecked) audio.warning(warning);
     get('airspeed').textContent = Math.round(t ? aero.indicated : aircraft.trimSpeed * 1.94);
     get('altitude').textContent = Math.round(position.y * 3.28084).toLocaleString('en-US');
     get('vertical').textContent = Math.round(velocity.y * 196.85);
@@ -544,14 +571,14 @@ export async function startSimulation({ aircraft, map, options, context, returnT
     }
     get('integrity-value').textContent = Math.round(integrity / aircraft.mass * 100) + '%';
     const flapDegrees = [0, 12, 24, 36][craft.flapSetting];
-    get('configuration').textContent = 'GEAR ' + (craft.gearGoal ? craft.gear > .92 ? 'DOWN' : 'EXTENDING' : craft.gear < .08 ? 'UP' : 'RETRACTING')
+    get('configuration').textContent = 'GEAR ' + (craft.gearJammed ? 'JAMMED' : craft.gearGoal ? craft.gear > .92 ? 'DOWN' : 'EXTENDING' : craft.gear < .08 ? 'UP' : 'RETRACTING')
       + '  /  FLAPS ' + flapDegrees + '°  /  BRAKE ' + (craft.brakeGoal ? 'OUT' : 'IN')
       + (aircraft.id === 'vortex' ? '  /  M ' + aero.mach.toFixed(2) : '')
       + (aircraft.special === 'ramp' ? '  /  RAMP ' + (craft.ramp > .9 ? 'OPEN' : craft.ramp < .1 ? 'CLOSED' : 'MOVING') : '')
       + (aircraft.special === 'canopy' && !craft.byId.get('canopy').attached ? '  /  CANOPY OFF' : '');
     audio.update({ rpm: aero.rpm, speed: velocity.length(), cockpit: cameraMode === 2,
-      health: craft.wrecked ? 0 : craft.parts.filter((p) => p.role === 'engine' && p.attached).length / aircraft.engines,
-      paused, slowed: slow || automatic > 0 });
+      health: craft.wrecked ? 0 : craft.runningEngines / aircraft.engines,
+      paused: paused || failureDialog.open, slowed: slow || automatic > 0 });
   }
 
   function loop(now) {
@@ -565,9 +592,10 @@ export async function startSimulation({ aircraft, map, options, context, returnT
       if (stopped) return;
     }
     const command = control.sample(dt);
-    if (automatic > 0 && !paused) automatic = Math.max(0, automatic - dt);
+    const stoppedTime = paused || building || failureDialog.open;
+    if (automatic > 0 && !stoppedTime) automatic = Math.max(0, automatic - dt);
     updateButtons();
-    const simTime = (paused || building ? 0 : dt) * (slow || automatic > 0 ? .25 : 1);
+    const simTime = (stoppedTime ? 0 : dt) * (slow || automatic > 0 ? .25 : 1);
     // Drop excess elapsed time and retain only the fraction of an unconsumed fixed step.
     accumulated = Math.min(accumulated + simTime, STEP * maxSteps);
     const steps = Math.min(maxSteps, Math.floor(accumulated / STEP + 1e-8));
@@ -595,6 +623,7 @@ export async function startSimulation({ aircraft, map, options, context, returnT
     cancelAnimationFrame(frame);
     events.abort();
     report.reset();
+    if (failureDialog.open) failureDialog.close();
     control.dispose();
     audio.dispose();
     destroyScene(sortie);
@@ -617,8 +646,16 @@ export async function startSimulation({ aircraft, map, options, context, returnT
       setAlert('GRAPHICS CONTEXT LOST · RETURN TO FLIGHT DECK');
     }, { signal: events.signal });
     for (const [id, action] of [['camera-btn', 'camera'], ['slow-btn', 'slow'], ['pause-btn', 'pause'],
-      ['reset-btn', 'restart'], ['touch-btn', 'touch']]) {
+      ['reset-btn', 'restart'], ['touch-btn', 'touch'], ['failure-btn', 'failures']]) {
       get(id).addEventListener('click', () => dispatch(action), { signal: events.signal });
+    }
+    get('failure-close').addEventListener('click', () => failureDialog.close(), { signal: events.signal });
+    failureDialog.addEventListener('close', () => canvas.focus({ preventScroll: true }), { signal: events.signal });
+    for (const button of failureButtons) {
+      button.addEventListener('click', () => {
+        if (!building) sortie.failures.trigger(button.dataset.failure);
+        failureDialog.close();
+      }, { signal: events.signal });
     }
     resize();
     await buildSortie();

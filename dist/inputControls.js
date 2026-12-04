@@ -3,7 +3,7 @@ const deadZone = (value) => Math.abs(value) <= .11 ? 0 : Math.sign(value) * ((Ma
 const pressedKeys = new Set(['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'KeyW', 'KeyA', 'KeyS', 'KeyD',
   'KeyQ', 'KeyE', 'Space', 'ShiftLeft', 'ShiftRight', 'ControlLeft', 'ControlRight']);
 const actions = new Map([['KeyF', 'flaps'], ['KeyG', 'gear'], ['KeyB', 'brake'], ['KeyC', 'camera'],
-  ['KeyT', 'slow'], ['KeyP', 'pause'], ['KeyR', 'restart'], ['Escape', 'back'], ['KeyJ', 'special']]);
+  ['KeyT', 'slow'], ['KeyM', 'failures'], ['KeyP', 'pause'], ['KeyR', 'restart'], ['Escape', 'back'], ['KeyJ', 'special']]);
 const padActions = new Map([[0, 'camera'], [2, 'brake'], [3, 'slow'], [4, 'flaps'], [5, 'gear'], [9, 'pause']]);
 
 export class InputControls {

@@ -220,6 +220,19 @@ export class SceneryDamage {
     world.effects.impact(position, Math.min(1.5, .34 + severity * .28), 'dust');
   }
 
+  damageOpening(section, point, normal) {
+    const reach = section.cellRadius * 2.6;
+    const loose = section.cells.filter((cell) => !cell.released && !cell.queued && !cell.core
+      && cell.mesh.position.distanceToSquared(point) < reach * reach)
+      .sort((a, b) => a.mesh.position.distanceToSquared(point) - b.mesh.position.distanceToSquared(point));
+    for (const cell of loose.slice(0, 3)) {
+      const velocity = cell.mesh.position.clone().sub(point).normalize().multiplyScalar(4).addScaledVector(normal, 4);
+      this.releaseCell(cell, velocity, this.world.time, true);
+      section.openedCells++;
+    }
+    this.queueOverhang(section, point, .21);
+  }
+
   queueOverhang(section, position, delay) {
     if (!section.above || section.overhangQueued || this.overhangs.length >= 4) return;
     section.overhangQueued = true;

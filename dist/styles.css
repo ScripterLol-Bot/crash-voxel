@@ -92,6 +92,15 @@ h1,h2,h3,p{margin:0}
 .control-grid{display:grid;grid-template-columns:1fr 1fr;gap:21px}
 .dialog dl{display:grid;grid-template-columns:1fr 1.3fr;gap:8px 13px;font-size:14px}
 .dialog dd{margin:0;color:#bcc5d3}
+.failure-dialog{max-width:440px}
+.failure-dialog header p,.failure-dialog #failure-empty{color:var(--muted);font-size:14px}
+.failure-options{display:grid;gap:8px;margin-bottom:16px}
+.failure-options button{min-height:40px;text-align:left}
+.failure-options button:disabled{cursor:default}
+.failure-dialog ul{margin:4px 0 0;padding-left:24px}
+.failure-status{position:absolute;z-index:1;top:116px;left:50%;transform:translateX(-50%);max-width:90%;
+  padding:4px 9px;border:1px solid #a07457;border-radius:5px;background:#211b19e8;color:#ffc396;font:500 11px var(--mono)}
+@media(max-width:590px){.failure-status{top:106px}}
 .settings-dialog{max-width:440px}
 .settings-dialog>label{display:flex;min-height:45px;align-items:center;justify-content:space-between;gap:10px;border-bottom:1px solid var(--line)}
 .quality-description{margin:8px 0;color:#bdc7d5;font-size:13px}

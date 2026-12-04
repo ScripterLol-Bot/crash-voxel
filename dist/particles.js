@@ -83,6 +83,7 @@ export class FlightParticles {
     this.direction = new Vector3();
     this.viewPoint = new Vector3();
     this.breachOrigin = new Vector3();
+    this.flashReserve = lowQuality ? 20 : 32;
     this.tangent = new Vector3();
     this.seed = 10571;
     this.emitted = 0;
@@ -94,8 +95,10 @@ export class FlightParticles {
     return this.seed / 4294967296;
   }
 
-  emit(type, position, velocity, spread, life, size, growth, gravity, opacity, additive = false, burst = false) {
-    if (!this.free.length || this.emitted >= (burst ? this.frameEmission : this.frameEmission / 2)
+  emit(type, position, velocity, spread, life, size, growth, gravity, opacity, additive = false, burst = false, flash = false) {
+    const reserve = flash ? 0 : this.flashReserve;
+    const frameLimit = burst ? this.frameEmission - reserve : this.frameEmission / 2;
+    if (this.free.length <= reserve || this.emitted >= frameLimit
         || (!burst && this.free.length < this.burstLimit)) return;
     this.emitted++;
     const item = this.free.pop();
@@ -179,6 +182,21 @@ export class FlightParticles {
         flake ? .52 : 1.07 + strength * .44, flake ? .28 : 1.6 + strength * 1.25, flake ? -.12 : 3.1,
         flake ? -11 : .17, flake ? .78 : .55, flake, true);
       drift.addScaledVector(normal, -launch);
+    }
+  }
+
+  towerFlash(position, normal, incoming, strength) {
+    this.audio.impact(strength, 'blast');
+    const drift = this.direction.copy(incoming).addScaledVector(normal, -incoming.dot(normal))
+      .multiplyScalar(.14).addScaledVector(normal, 12);
+    // Keep a share of the usual frame and pool budget free for the fireball.
+    this.emit('flame', position, drift, 1.6, .36, strength * 9.6, 13, 3, 1, true, true, true);
+    for (let i = 1; i < this.flashReserve; i++) {
+      const smoke = i % 4 === 0;
+      this.emit(smoke ? 'smoke' : i % 3 === 0 ? 'embers' : 'flame', position, drift,
+        13 + strength * 13, smoke ? 2.35 : .62 + strength * .18,
+        smoke ? strength * 3.8 : strength * 2.4, smoke ? 3.05 : 8.2,
+        smoke ? 1.4 : 4.6, smoke ? .66 : .97, !smoke, true, true);
     }
   }
 

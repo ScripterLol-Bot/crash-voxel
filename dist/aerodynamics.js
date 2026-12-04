@@ -83,12 +83,15 @@ export class Aerodynamics {
     this.stall = !craft.wrecked && stalled;
     const target = craft.wrecked ? 0 : command.throttle;
     this.rpm = lerp(this.rpm, target, 1 - Math.exp(-dt * (spec.prop ? 2.9 : 1.18)));
+    const slipstream = spec.prop ? this.rpm ** 2 * 87 * craft.runningEngines / spec.engines : 0;
     const sonicDrag = .035 * mix(.72, .99, this.mach) * (1 - .45 * mix(1.05, 1.55, this.mach));
     for (const part of craft.parts) {
       part.physics.body.resetForces(false);
       part.physics.body.resetTorques(false);
       part.aeroLoad = 0;
-      if (part.role === 'engine') part.power = part.attached ? this.rpm * part.health : 0;
+      if (part.role === 'engine') {
+        part.power = !part.attached ? 0 : part.failed ? damp(part.power, 0, 4.8, dt) : this.rpm * part.health;
+      }
     }
     for (const part of craft.parts) {
       const body = part.physics.body;
@@ -134,7 +137,6 @@ export class Aerodynamics {
         const stabilizingAlpha = clamp(alpha - this.alpha * .33, -.64, .64);
         const elevator = craft.elevator * .98;
         const coefficient = clamp(this.tailTrim + 4.48 * stabilizingAlpha - elevator - .044 * craft.flaps, -1.18, 1.18);
-        const slipstream = spec.prop ? this.rpm ** 2 * 87 : 0;
         force = crossflowForce(local, RIGHT, (partialQ + slipstream) * spec.area * .078 * coefficient * health,
           partialQ * spec.area * .078 * (.019 + coefficient ** 2 * .075));
       } else if (part.role === 'fin') {
@@ -146,10 +148,11 @@ export class Aerodynamics {
         const boost = spec.id === 'vortex' ? 1 + .34 * mix(.82, 1, this.rpm) : 1;
         const lapse = Math.pow(density / AIR_AT_SEA_LEVEL, spec.prop ? .87 : .62);
         const curve = spec.prop ? clamp(1.15 - speed * .0025, .34, 1.15) : 1 - .25 * mix(.58, 1.34, this.mach);
-        const thrust = spec.thrust / spec.engines * Math.pow(this.rpm, 1.66) * boost * lapse * curve;
+        const rpm = part.failed ? part.power : this.rpm;
+        const thrust = spec.thrust / spec.engines * Math.pow(rpm, 1.66) * boost * lapse * curve;
         const wash = part.burning ? .40 : 1;
         force.copy(FORWARD).multiplyScalar(thrust * health * wash);
-        force.addScaledVector(local.clone().normalize(), -partialQ * part.dragArea * (.24 + (1 - health) * .36));
+        force.addScaledVector(local.clone().normalize(), -partialQ * part.dragArea * (.24 + (1 - health) * .36 + (part.failed && spec.prop ? .17 : 0)));
       } else if (part.role !== 'gear' || craft.gear > .2) {
         const form = part.role === 'gear' ? .85 * craft.gear : .18 + Math.abs(this.alpha) * .58;
         const rampDrag = part.id === 'aft' ? craft.ramp * .23 : 0;

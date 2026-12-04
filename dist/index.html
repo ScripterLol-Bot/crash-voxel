@@ -28,6 +28,7 @@
     <symbol id="i-mountain" viewBox="0 0 24 24"><path d="m2 19 7-13 5 9 3-5 5 9H2Zm5-9 2 2 2-2"/></symbol>
     <symbol id="i-city" viewBox="0 0 24 24"><path d="M3 20h18M5 20V9h5v11m0 0V4h6v16m0 0v-9h4v9M13 7h.01m0 4h.01m0 4h.01"/></symbol>
     <symbol id="i-runway" viewBox="0 0 24 24"><path d="M8 3h8l5 18H3L8 3Zm4 3v2m0 3v2m0 3v2"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 3 22 20H2L12 3Zm0 6v4m0 3v.2"/></symbol>
     <symbol id="i-camera" viewBox="0 0 24 24"><path d="M4 7h4l2-3h4l2 3h4v13H4z"/><circle cx="12" cy="13" r="3"/></symbol>
     <symbol id="i-pause" viewBox="0 0 24 24"><path d="M9 5v14m6-14v14"/></symbol>
     <symbol id="i-reset" viewBox="0 0 24 24"><path d="M3 10a9 9 0 1 1 2 8M3 4v6h6"/></symbol>
@@ -70,6 +71,7 @@
             <div><dt>Environment</dt><dd id="hero-location"></dd></div>
             <div><dt>Weather</dt><dd id="plan-weather"></dd></div>
             <div><dt>Graphics</dt><dd id="plan-quality"></dd></div>
+            <div><dt>Flight mode</dt><dd id="plan-failures"></dd></div>
           </dl>
           <button type="button" class="primary" id="launch" disabled><svg><use href="#i-plane"></use></svg> Launch Simulation <svg class="button-arrow"><use href="#i-arrow"></use></svg></button>
         </section>
@@ -97,6 +99,7 @@
       <button id="slow-btn" title="Slow motion (T)" aria-pressed="false">¼×</button>
       <button id="pause-btn" aria-label="Pause flight" title="Pause (P)" aria-pressed="false"><svg><use href="#i-pause"></use></svg></button>
       <button id="reset-btn" aria-label="Restart flight" title="Restart (R)"><svg><use href="#i-reset"></use></svg></button>
+      <button id="failure-btn" aria-label="Failures" title="Failures (M)"><svg><use href="#i-alert"></use></svg><span>Failures</span></button>
       <button id="touch-btn" title="Toggle touch controls" aria-pressed="false"><svg><use href="#i-gamepad"></use></svg><span>Touch</span></button>
     </div>
     <div class="flight-readouts" aria-label="Flight telemetry">
@@ -111,6 +114,7 @@
       <div class="attitude-reference"></div>
     </div>
     <div class="cockpit-frame" aria-hidden="true"><i></i><i></i></div>
+    <div id="failure-status" class="failure-status" role="status" hidden></div>
     <div class="flight-alert" id="flight-alert" role="status" hidden></div>
     <div class="report-status" id="report-status" role="status" hidden>Recording impact…</div>
     <button class="report-reopen" id="report-reopen" type="button" hidden>View impact analysis <svg><use href="#i-arrow"></use></svg></button>
@@ -128,6 +132,19 @@
       </div>
     </div>
   </section>
+  <dialog id="failure-dialog" class="dialog failure-dialog" aria-labelledby="failure-title">
+    <header><div><h2 id="failure-title">Failures</h2><p>Trigger a fault in the current flight.</p></div>
+      <button id="failure-close" type="button" class="icon-button" aria-label="Close failures"><svg><use href="#i-close"></use></svg></button>
+    </header>
+    <div class="failure-options">
+      <button type="button" class="report-secondary" data-failure="engine">Fail one engine</button>
+      <button type="button" class="report-secondary" data-failure="controls">Reduce control authority</button>
+      <button type="button" class="report-secondary" data-failure="gear">Jam landing gear</button>
+    </div>
+    <h3>Active faults</h3>
+    <p id="failure-empty">No active faults.</p>
+    <ul id="failure-log" hidden></ul>
+  </dialog>
   <dialog id="impact-dialog" class="dialog impact-dialog" aria-labelledby="impact-title">
     <header class="impact-header">
       <div><div class="micro orange eyebrow"><span></span> FLIGHT RECORDER</div>
@@ -185,6 +202,7 @@
         <dt>Yaw</dt><dd>Q / E</dd><dt>Throttle</dt><dd>Shift / Ctrl</dd>
         <dt>Flaps / gear</dt><dd>F / G</dd><dt>Airbrake / wheels</dt><dd>B / Space</dd>
         <dt>Camera / slow motion</dt><dd>C / T</dd><dt>Pause / restart</dt><dd>P / R</dd>
+        <dt>Failures</dt><dd>M</dd>
         <dt>Canopy and seat / cargo ramp</dt><dd>J</dd>
       </dl></div>
       <div><h3>Mouse, gamepad & touch</h3><dl>
@@ -203,6 +221,8 @@
     <label>Graphics quality<select id="quality"><option value="standard">Standard</option><option value="low">Low Quality</option></select></label>
     <p class="quality-description">Low Quality reduces render resolution and simplifies lighting, water and effects.</p>
     <label>Automatic impact camera<input id="auto-camera" type="checkbox" checked></label>
+    <label>Flight mode<select id="failure-mode"><option value="free">Free flight</option><option value="random">Random failures</option></select></label>
+    <p class="quality-description">Get one surprise fault per flight in Random failures mode.</p>
     <label>Flight audio<input id="sound" type="checkbox" checked></label>
     <label>Tablet tilt<button id="tilt" type="button">Enable tilt</button></label>
     <p id="tilt-status" role="status"></p>
