@@ -250,9 +250,10 @@ export class AirframeDebris {
     }
   }
 
-  scatter(part, position, normal, incoming, time, crater, tearing) {
+  scatter(part, position, normal, incoming, time, crater, tearing, ground = false) {
     const body = part.physics.body;
-    const linear = vec(body.linvel()).clampLength(0, incoming.length());
+    const linear = vec(body.linvel());
+    if (!ground) linear.clampLength(0, incoming.length());
     const angular = vec(body.angvel());
     const pose = orientation(body);
     const drift = incoming.clone().addScaledVector(normal, -incoming.dot(normal) * (crater ? 1 : .32));
@@ -269,7 +270,8 @@ export class AirframeDebris {
       if (surface) this.position.fromArray(surface, Math.floor(this.random() * surface.length / 3) * 3).applyQuaternion(pose).multiplyScalar(.69);
       this.position.addScaledVector(axis, size * .24).add(position);
       this.velocity.copy(this.position).sub(position).cross(angular).negate().clampLength(0, 14)
-        .addScaledVector(linear, .79).addScaledVector(drift, crater ? .075 : .22).addScaledVector(axis, 3 + this.random() * 10);
+        .addScaledVector(linear, ground ? 1 : .79).addScaledVector(drift, ground ? 0 : crater ? .075 : .22)
+        .addScaledVector(axis, ground ? 1.5 + this.random() * 4 : 3 + this.random() * 10);
       if (crater && crater.contains(this.position)) {
         // A panel born below the visible bowl would tunnel through the one-sided mesh.
         crater.placeOnSurface(this.position, this.size.y * .46, true);

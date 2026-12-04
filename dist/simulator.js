@@ -10,6 +10,7 @@ import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { createPhysics, GRAVITY, orientation, RAPIER, STEP, vec } from './physics.js';
 import { Aerodynamics } from './aerodynamics.js';
 import { loadAircraft } from './aircraft.js';
+import { loadSceneryKit } from './sceneryDetails.js';
 import { Environment, spawnFor } from './destructibleWorld.js';
 import { FlightParticles } from './particles.js';
 import { FlightFailures } from './flightFailures.js';
@@ -292,8 +293,9 @@ export async function startSimulation({ aircraft, map, options, context, returnT
         next.light = lighting(scene, camera, renderer, options.sun, map.id, lowQuality);
         const prepareMaterial = (material) => next.light.shadows?.setupMaterial(material);
         next.effects = new FlightParticles(scene, audio, majorImpact, lowQuality);
+        const kit = await loadSceneryKit(prepareMaterial);
         next.environment = new Environment({ map: map.id, scene, physics: next.physics,
-          prepareMaterial, effects: next.effects, sun: next.light.sun, lowQuality });
+          prepareMaterial, effects: next.effects, sun: next.light.sun, lowQuality, kit });
         next.craft = await loadAircraft({ scene, physics: next.physics, spec: aircraft, spawn: spawnFor(map.id),
           prepareMaterial, effects: next.effects, lowQuality, onEvent: (event) => report.record(event) });
         next.aero = new Aerodynamics(next.craft, options.weather === 'gusty', map.id);
@@ -388,9 +390,10 @@ export async function startSimulation({ aircraft, map, options, context, returnT
     if (map.id === 'coast' && isRunwayContact(contact)) ground = 'Runway';
     if (map.id === 'basin' && isBasinRunwayContact(contact)) ground = 'Basin runway';
     const surface = other.surface ?? (other.type === 'terrain' ? ground : other.section ? 'Structure' : 'Debris');
+    const structure = !!other.section || other.type === 'scenery';
     craft.hit(source.part, impulse, contact, t, false, {
       surface, velocity: source.part.entryVelocity, relative: contactVelocity, normal, normalImpulse,
-      solid: other.type === 'terrain' || other.type === 'crater' || !!other.section, structure: !!other.section, frangible: !!other.section?.breachable,
+      solid: other.type === 'terrain' || other.type === 'crater' || structure, structure, frangible: !!other.section?.breachable,
       terrain: other.type === 'terrain' ? environment : undefined, paved: other.type === 'terrain' && surface !== 'Ground',
     });
   }
@@ -480,8 +483,9 @@ export async function startSimulation({ aircraft, map, options, context, returnT
         const offset = position.distanceTo(impactLocation);
         let frameScale = (length + Math.min(offset, length * 4) * .47) * Math.max(1, .85 / camera.aspect);
         if (craft.groundEntry) {
-          nextAim.copy(environment.crater.center).lerp(position, craft.breakup ? .09 : .23).addScaledVector(UP, 2.6);
-          frameScale = Math.max(length * 1.22, environment.crater.radius * 2.1);
+          const entry = craft.groundEntry;
+          nextAim.copy(position).lerp(entry.point, entry.crater ? .66 : .16).addScaledVector(UP, 2.6);
+          frameScale = Math.max(length * 1.15, (entry.crater?.radius ?? 0) * 2.1);
         } else if (breachFace && (t < focusThrough || craft.towerEntry?.exploded !== undefined)) {
           // Keep the opening framed after the wreckage travels behind the building.
           nextAim.copy(craft.towerEntry?.entry ?? impactLocation).addScaledVector(breachFace, 1.4).addScaledVector(UP, length * .025);

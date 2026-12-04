@@ -43,8 +43,13 @@ class Physics {
     const body = this.world.createRigidBody(RAPIER.RigidBodyDesc.fixed().setTranslation(...position));
     const ground = metadata.type === 'terrain' || metadata.type === 'crater';
     const groups = metadata.type === 'crater' ? CRATER : ground ? TERRAIN : WORLD;
-    const collider = this.world.createCollider(shape.setCollisionGroups(groups)
-      .setFriction(ground ? .88 : .62).setRestitution(ground ? .06 : .15), body);
+    shape.setCollisionGroups(groups).setFriction(ground ? (metadata.surface ? .23 : .33) : .62)
+      .setRestitution(ground ? .015 : .15);
+    if (ground) {
+      shape.setFrictionCombineRule(RAPIER.CoefficientCombineRule.Min);
+      shape.setRestitutionCombineRule(RAPIER.CoefficientCombineRule.Min);
+    }
+    const collider = this.world.createCollider(shape, body);
     const object = { ...metadata, body, collider };
     this.objects.set(collider.handle, object);
     return object;

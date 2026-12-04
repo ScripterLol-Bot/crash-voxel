@@ -1,0 +1,314 @@
+import { BoxGeometry, CylinderGeometry, InstancedMesh, Matrix4, Quaternion, Vector3 } from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { ribbon } from './airfield.js';
+import { RAPIER } from './physics.js';
+
+const CELL = 820;
+const UP = new Vector3(0, 1, 0);
+const UNIT = new Quaternion();
+const ONE = new Vector3(1, 1, 1);
+
+export async function loadSceneryKit(prepareMaterial) {
+  const { scene } = await new GLTFLoader().loadAsync(new URL('./assets/scenery-kit.glb', import.meta.url).href);
+  scene.updateMatrixWorld(true);
+  const assets = new Map();
+  for (const root of scene.children) {
+    if (!root.name.startsWith('Asset_')) continue;
+    const inverse = root.matrixWorld.clone().invert();
+    const groups = new Map();
+    root.traverse((node) => {
+      if (!node.isMesh || Array.isArray(node.material)) return;
+      const geometry = node.geometry.clone().applyMatrix4(inverse.clone().multiply(node.matrixWorld));
+      if (!groups.has(node.material)) groups.set(node.material, []);
+      groups.get(node.material).push(geometry);
+    });
+    const parts = [];
+    for (const [material, geometries] of groups) {
+      prepareMaterial(material);
+      const group = geometries.length > 1 ? mergeGeometries(geometries) : geometries[0];
+      if (group) parts.push({ geometry: group, material });
+      else for (const geometry of geometries) parts.push({ geometry, material });
+      if (group && geometries.length > 1) for (const geometry of geometries) geometry.dispose();
+    }
+    assets.set(root.name.slice(6), parts);
+  }
+  for (const name of ['Palm', 'Pavilion', 'Utility', 'Lookout', 'Streetfront', 'Crescent']) {
+    if (!assets.get(name)?.length) throw new Error('Missing scenery mesh ' + name);
+  }
+  return assets;
+}
+
+export class SceneryTiles {
+  constructor(scene, lowQuality) {
+    this.scene = scene;
+    this.lowQuality = lowQuality;
+    this.pending = new Map();
+    this.distanceCulled = [];
+  }
+
+  add(key, geometry, material, position, size, rotation = UNIT, range = Infinity) {
+    const [x, y, z] = position;
+    const scale = range === Infinity ? CELL * 1.65 : CELL;
+    const tile = [key, geometry.id, material.id, Math.floor(x / scale), Math.floor(z / scale), range].join(':');
+    if (!this.pending.has(tile)) this.pending.set(tile, { geometry, material, range, matrices: [] });
+    this.pending.get(tile).matrices.push(new Matrix4().compose(new Vector3(x, y, z), rotation, new Vector3(...size)));
+  }
+
+  commit() {
+    for (const { geometry, material, range, matrices } of this.pending.values()) {
+      const mesh = new InstancedMesh(geometry, material, matrices.length);
+      mesh.name = range < Infinity ? 'Scenery detail cell' : 'Scenery cell';
+      for (let i = 0; i < matrices.length; i++) mesh.setMatrixAt(i, matrices[i]);
+      mesh.computeBoundingSphere();
+      mesh.castShadow = !this.lowQuality && range > 650;
+      mesh.receiveShadow = true;
+      this.scene.add(mesh);
+      if (range < Infinity) {
+        const reach = range * (this.lowQuality ? .72 : 1) + mesh.boundingSphere.radius;
+        this.distanceCulled.push({ mesh, limit: reach ** 2 });
+      }
+    }
+    this.pending.clear();
+  }
+
+  update(cameraPosition) {
+    for (const { mesh, limit } of this.distanceCulled) {
+      // Three.js separately culls each cell against the camera and shadow frustums.
+      mesh.visible = cameraPosition.distanceToSquared(mesh.boundingSphere.center) <= limit;
+    }
+  }
+}
+
+function prop(env, model, x, z, { size = 1, yaw = 0, range = 1800, lift = 0 } = {}) {
+  const elevation = env.surfaceHeight(x, z) + lift;
+  const rotation = yaw ? new Quaternion().setFromAxisAngle(UP, yaw) : UNIT;
+  for (const { geometry, material } of env.kit.get(model)) {
+    env.tiles.add(model, geometry, material, [x, elevation, z], [size, size, size], rotation, range);
+  }
+}
+
+function route(env, points, width, material, lift = .8) {
+  const path = [];
+  for (let i = 1; i < points.length; i++) {
+    const [x, z] = points[i - 1];
+    const [ex, ez] = points[i];
+    const samples = Math.ceil(Math.hypot(ex - x, ez - z) / 12);
+    for (let j = 0; j < samples; j++) {
+      const u = j / samples;
+      path.push(new Vector3(x + (ex - x) * u, 0, z + (ez - z) * u));
+    }
+  }
+  const end = points.at(-1);
+  path.push(new Vector3(end[0], 0, end[1]));
+  ribbon(env, path, width, material, { surfaceLift: lift });
+}
+
+function openBlock(env, seed, x, z, color, radius, count) {
+  const cube = env.unitBox ??= new BoxGeometry(1, 1, 1);
+  const plaster = env.material(color);
+  const roof = env.material('#605e55');
+  for (let i = 0; i < count; i++) {
+    const px = x + (seed(i + x, z) - .5) * radius;
+    const pz = z + (seed(i + z, x) - .5) * radius * .79;
+    const y = env.surfaceHeight(px, pz);
+    if (y < 2) continue;
+    const width = 9 + seed(i * 3, z) * 14;
+    const depth = 8 + seed(i - x, x + z) * 15;
+    const height = 3.6 + seed(i + 25, x) * 8;
+    env.tiles.add('neighborhood', cube, plaster, [px, y + height * .5, pz], [width, height, depth], UNIT, 3320);
+    env.tiles.add('roof caps', cube, roof, [px, y + height + .18, pz], [width + .52, .45, depth + .51], UNIT, 2530);
+    if (i % 3 === 0) front(env, [px, y, pz + depth * .5], width, height);
+  }
+}
+
+function front(env, position, width, height, rotation = UNIT) {
+  for (const { geometry, material } of env.kit.get('Streetfront')) {
+    env.tiles.add('streetfront', geometry, material, position, [width, height, 1], rotation, 1500);
+  }
+}
+
+function solidScenery(env, position, size, surface = 'Structure') {
+  env.physics.addFixed(RAPIER.ColliderDesc.cuboid(...size.map((extent) => extent * .5)), position,
+    { type: 'scenery', surface });
+}
+
+export function populateScenery(env, seed, coastLine, river, valley) {
+  if (env.map === 'city') {
+    for (let i = 0; i < 28; i++) {
+      const x = (i % 2 ? 1 : -1) * (1530 + seed(i, 83) * 2070);
+      const z = -3190 + seed(i, 121) * 6550;
+      if (Math.abs(x - river(z)) < 360) continue;
+      openBlock(env, seed, x, z, i % 3 ? '#9f9787' : '#ab9b84', 260, 18);
+    }
+    for (let i = -9; i <= 10; i++) {
+      for (let j = -13; j <= 9; j++) {
+        const x = i * 142 + 66;
+        const z = j * 144 + 27 + seed(i, j + 69) * 38;
+        if (Math.abs(x - river(z)) < 335) continue;
+        if (seed(i + 4, j + 9) > .23) prop(env, 'Utility', x, z, { range: 1060, yaw: Math.PI * (j & 1) });
+        if (seed(i - 73, j + 9) > .76) prop(env, 'Pavilion', x - 14, z - 31, { size: 1.15, range: 1700 });
+      }
+    }
+    return;
+  }
+  if (env.map === 'coast') {
+    for (let i = 0; i < 13; i++) {
+      const x = -1270 - 1580 * seed(i, 26), z = -2550 + i * 461;
+      openBlock(env, seed, x, z, '#ada58b', 193, 13);
+      prop(env, 'Pavilion', x - 31, z + 93, { size: 1.4 });
+    }
+    route(env, [[-970, 2180], [-1126, 1595], [-1195, 780], [-1306, -530], [-1531, -1640], [-1890, -2550]],
+      12.9, env.material('#514f49'), .24);
+    for (let i = 0; i < 160; i++) {
+      const z = -2380 + seed(i, 93) * 5280;
+      const x = coastLine(z) - 120 - seed(i, 91) * 360;
+      if (x < 131 || env.height(x, z) < 8) continue;
+      prop(env, 'Palm', x, z, { size: .71 + seed(i, 23) * .54, yaw: seed(i, 18) * 6.28 });
+    }
+    for (let i = 0; i < 29; i++) {
+      prop(env, 'Utility', -605 - seed(i, 116) * 108, i * 46 - 699, { yaw: seed(i, 39) * 6.28, range: 1010, lift: .20 });
+    }
+    return;
+  }
+  if (env.map === 'basin') {
+    for (let i = 0; i < 13; i++) {
+      const x = -1580 + 252 * i;
+      const z = (i % 2 ? -1 : 1) * (795 + seed(i, 66) * 1630);
+      if (Math.abs(x + 330) < 231 && Math.abs(z) < 1250) continue;
+      openBlock(env, seed, x, z, '#ac8765', 125, 8);
+      prop(env, 'Pavilion', x - 43, z - 45, { size: 1.2 });
+      prop(env, 'Lookout', x + 46, z - 53, { size: 1.25 });
+      prop(env, 'Utility', x - 30, z + 32, { range: 1200, yaw: i * .72 });
+    }
+    const rock = new CylinderGeometry(.21, .49, 1, 6);
+    const materials = ['#986640', '#957455', '#af815a'].map((color) => env.material(color));
+    for (let i = 0; i < 360; i++) {
+      const z = -3200 + 6400 * seed(i, -77);
+      const x = 670 + (seed(i, 608) - .5) * 5300;
+      if (Math.abs(x + 330) < 330 && Math.abs(z) < 1230) continue;
+      const width = 2 + seed(i, 54) ** 4 * 33;
+      const y = env.height(x, z);
+      env.tiles.add('sandstone outcrops', rock, materials[i % 3], [x, y + width * .18, z],
+        [width * 1.14, width * .82, width], UNIT, 2550);
+    }
+    return;
+  }
+  for (let i = 0; i < 24; i++) {
+    const z = -3500 + 7200 * seed(i, 662);
+    const x = valley(z) + (i % 2 ? -1 : 1) * (113 + seed(i, 53) * 117);
+    openBlock(env, seed, x, z, '#a29a81', 78, 5);
+    if (i % 3 === 0) prop(env, 'Lookout', x, z, { size: .89, range: 2200 });
+    else prop(env, 'Pavilion', x, z, { yaw: i * .17, range: 1600, size: .84 });
+  }
+}
+
+export const cityCanal = (z) => -590 + 175 * Math.sin(z * .00118);
+
+export function buildJayaHeights(env, seed) {
+  const dist = (x, z) => Math.hypot(x - 140, z + 500);
+  const road = env.material('#3f4949');
+  const park = env.material('#527b4a');
+  const path = env.material('#b7a794');
+  const glass = ['#759095', '#8395a0', '#6a7c7e', '#9a9280', '#729196'];
+  const footprint = [-95, -565];
+  const base = env.height(...footprint);
+  const floor = env.unitBox ??= new BoxGeometry(1, 1, 1);
+  const sidewalk = env.material('#9d9787');
+  const lawn = env.material('#687f5c');
+  const terrace = env.material('#c5b49b');
+  const east = new Quaternion().setFromAxisAngle(UP, Math.PI / 2);
+  const glow = env.material('#f3c996', 'light');
+  const parkSize = 690;
+  env.box([footprint[0], base + .32, footprint[1]], [parkSize, .63, 472], '#718b58', 'concrete');
+  env.box([footprint[0], base + .74, footprint[1]], [250, .27, 135], '#b4aca1', 'concrete');
+  prop(env, 'Crescent', ...footprint, { range: Infinity, lift: .82 });
+  for (const [width, depth, height, y] of [[109, 99, 15, 7.5], [64, 49, 172, 99], [50, 39, 67, 220], [33, 27, 54, 278]]) {
+    solidScenery(env, [footprint[0] + y * .025, base + y + .82, footprint[1]], [width, height, depth], 'Crescent Spire');
+  }
+  for (const side of [-1, 1]) {
+    for (let i = 0; i < 30; i++) {
+      const x = footprint[0] + (i - 14.5) * 21;
+      const z = footprint[1] + side * (116 + seed(i, side * 84) * 80);
+      prop(env, 'Palm', x, z, { size: .93 + seed(i, 18) * .81, yaw: seed(i, -71) * Math.PI });
+    }
+    for (const x of [footprint[0] - 220, footprint[0] + 221]) {
+      env.box([x, base + .71, footprint[1] + side * 88], [123, .38, 54], '#517f81', 'glass');
+      prop(env, 'Pavilion', x, footprint[1] + side * 168, { size: 1.6, yaw: side * Math.PI / 2 });
+    }
+  }
+  const canal = [], walks = [[], []];
+  for (let z = -2730; z <= 2080; z += 24) {
+    const x = cityCanal(z);
+    canal.push(new Vector3(x, 0, z));
+    walks[0].push(new Vector3(x - 64, 0, z));
+    walks[1].push(new Vector3(x + 64, 0, z));
+  }
+  ribbon(env, canal, 81, env.material('#537c76', 'glass'), { surfaceLift: .86 });
+  for (const walk of walks) ribbon(env, walk, 6.2, path, { surfaceLift: .45 });
+
+  for (let i = -10; i <= 10; i++) {
+    for (let j = -15; j <= 9; j++) {
+      const x = i * 153, z = j * 148;
+      if (Math.abs(x - cityCanal(z)) < 110 || (Math.abs(x - footprint[0]) < parkSize * .52
+        && Math.abs(z - footprint[1]) < 263)) continue;
+      const core = Math.max(0, 1 - dist(x, z) / 1890);
+      const y = env.height(x, z);
+      const variation = seed(i + 91, j);
+      const plaza = variation > .82;
+      env.tiles.add('street blocks', floor, plaza ? park : variation < .25 ? lawn : sidewalk, [x, y + .24, z],
+        [128,.44,123], UNIT, 5500);
+      env.tiles.add('street axis', floor, road, [x + 76.5, y + .16, z], [20,.28,148], UNIT, 5500);
+      env.tiles.add('street axis', floor, road, [x, y + .16, z + 74], [153,.28,20], UNIT, 5500);
+      if (plaza) {
+        prop(env, 'Pavilion', x, z, { size: 1.75, yaw: Math.PI / 2 });
+        for (let a = 0; a < 7; a++) {
+          prop(env, 'Palm', x + (seed(i, a + 2) - .5) * 92, z + (seed(j, a + 77) - .5) * 91,
+            { size: .83 + seed(a, j) * .24, yaw: a, range: 2400 });
+        }
+        continue;
+      }
+      const w = 42 + seed(i, j + 35) * 33, d = 37 + seed(i - 3, j + 1) * 26;
+      const ht = 17 + seed(i + 5, j) ** 1.6 * (28 + 175 * core);
+      const color = glass[Math.floor(seed(i, j) * glass.length) % glass.length];
+      if (core > .36) {
+        let last;
+        const floors = Math.ceil(ht / 30);
+        for (let f = 0; f < floors; f++) {
+          const trim = f === floors - 1 ? .88 : 1;
+          const section = env.section([x, y + (f + .5) * ht / floors, z], [w * trim, ht / floors, d * trim], color, 'glass');
+          env.damage.facade(section, Math.abs(i * 11 + j * 4 + f));
+          if (last) last.above = section;
+          last = section;
+        }
+      } else {
+        const position = [x + 7, y + ht / 2, z - 8], size = [w, ht, d];
+        env.tiles.add('suburban facades', floor, env.material(color), position, size, UNIT, 6500);
+        solidScenery(env, position, size);
+        front(env, [position[0], y, position[2] + d * .5], w, ht);
+        front(env, [position[0] + w * .5, y, position[2]], d, ht, east);
+      }
+      const flatRoof = [x + (core > .36 ? 0 : 7), y + ht + 1.1, z - (core > .36 ? 0 : 8)];
+      env.tiles.add('roof services', floor, env.material('#647776'), flatRoof, [w * .49, 2.2, d * .53], UNIT, 2950);
+      if (core > .52) env.tiles.add('rooftop lamps', floor, glow, [x, y + ht + 2.9, z], [.66, .78, .65], UNIT, 1900);
+      if (variation > .23) {
+        const height = 4.8 + 6.8 * seed(i - 19, j + 3);
+        const position = [x - 34, y + height * .5, z + 39], size = [33, height, 17];
+        env.tiles.add('market terrace', floor, terrace, position, size, UNIT, 3600);
+        solidScenery(env, position, size);
+        front(env, [position[0], y, position[2] + 8.5], 33, height);
+      }
+      if (variation < .54) {
+        for (const side of [-1, 1]) prop(env, 'Palm', x + side * 47, z - 51, { range: 1900, yaw: (i + j) * .77 });
+      }
+      if ((i + j) % 3 === 0) prop(env, 'Utility', x + 64, z + 34, { range: 1120, yaw: j * .62 });
+    }
+  }
+  for (let n = 0; n < 29; n++) {
+    const x = -1780 + n * 129, z = -1140;
+    const y = env.height(x, z);
+    env.box([x, 28.4, z], [129.5, 2.3, 13.1], '#8c8c82', 'concrete');
+    env.box([x, 29.63, z], [129.5, .25, 8.8], '#505d5e', 'concrete');
+    env.box([x, y + (28 - y) / 2, z], [3.8, 28 - y, 4.2], '#b2a592', 'concrete');
+  }
+}

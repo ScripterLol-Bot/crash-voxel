@@ -1,6 +1,6 @@
 # Faultline Flight
 
-Faultline Flight is a browser flight and destruction sandbox set in four fictional environments. It uses Three.js for rendering, Rapier 3D WASM for rigid-body physics, Web Audio for sound, and Blender for the six airframes!
+Faultline Flight is a browser flight and destruction sandbox with five fictional environments and nine aircraft. It uses Three.js for rendering, Rapier 3D WASM for rigid-body physics, Web Audio for sound, and Blender for aircraft and scenery models.
 
 ```text
 crash-voxel/
@@ -17,10 +17,12 @@ crash-voxel/
 │   ├── flightFailures.js
 │   ├── airframeDamage.js
 │   ├── crashLoads.js
+│   ├── groundImpact.js
 │   ├── airfield.js
 │   ├── harborScenery.js
 │   ├── cinderBasin.js
 │   ├── destructibleWorld.js
+│   ├── sceneryDetails.js
 │   ├── sceneryDamage.js
 │   ├── groundCrater.js
 │   ├── towerBatches.js
@@ -47,9 +49,18 @@ crash-voxel/
 │       ├── meridian.png
 │       ├── wren.glb
 │       ├── wren.png
+│       ├── sovereign.glb
+│       ├── sovereign.png
+│       ├── orin.glb
+│       ├── orin.png
+│       ├── lumen.glb
+│       ├── lumen.png
+│       ├── scenery-kit.glb
+│       ├── jaya-heights.png
 │       └── cinder-basin.webp
 └── tools/
     ├── build_airframes.py
+    ├── build_scenery.py
     └── serve.mjs
 ```
 
@@ -91,20 +102,23 @@ Open **Failures** in flight to cut power to one engine, reduce control authority
 ## How the simulation works
 
 - A 120 Hz fixed step integrates gravity, aerodynamic forces, joint loads, suspension, and impacts. The wings model delayed stall and recovery separately on each side, with ground effect and propeller slipstream at low speed.
-- Impact impulse, approach speed, and contact direction drive damage. Loads travel through connected sections and fade with distance. Fuselage joints can compress under axial loads before they tear, and heavy contact absorbs excess rebound while preserving slide and rotation. In a fast, steep ground strike, the aircraft carries its remaining momentum into a deep crater with its own collision surface. Sections crumple and release tumbling panels before breaking apart. Flames and wreckage remain in the bowl after the dust spreads.
-- Harbor Point has a continuous taxiway, runway exits, stand markings, a graded apron, a container port, and a coastal town. Along the shoreline, buoyancy and drag build as each part enters the water, with separate splash, wake, and impact responses.
-- Glass District has lit façades, plazas, and river crossings. Hard strikes can perforate individual façade sections and crumple or tear the parts of the aircraft that meet them. A wing scrape concentrates damage at the wing. During a fuselage breakthrough, swept collision tests cut the opening and limit travel against intact cells. Crushed fuselage sections remain as physical wreckage, and dust follows the cut through the tower when the far wall opens. Tower cores resist more strongly, and slower contacts can chip or stop at the surface. Intact floors and fracture cells render in spatial instance batches. Coldfall Range has a river, wooded slopes, rock bands, and snowfields. Cinder Basin has desert mesas, a dry wash, a test runway, and range facilities.
+- Impact impulse, approach speed, and contact direction drive damage. A first wingtip strike can scrape while the aircraft continues moving. Follow-on loads travel through the connected sections. Severe ground impacts can crumple the fuselage, shed panels and step through a breakup with a trail of fire and moving debris. A fast, steep strike can excavate a crater with its own collision surface.
+- Harbor Point has a continuous taxiway, runway exits, stand markings, a graded apron, a container port, and coastal settlements. Along the shoreline, buoyancy and drag build as each part enters the water, with separate splash, wake, and impact responses.
+- Glass District has lit façades, plazas, river crossings, and surrounding neighborhoods. Hard strikes can perforate individual façade sections and crumple or tear the parts of the aircraft that meet them. During a fuselage breakthrough, swept collision tests cut the opening and limit travel against intact cells. Tower cores resist more strongly, and slower contacts can chip or stop at the surface.
+- Coldfall Range has hillside hamlets and lookout posts, and Cinder Basin has outposts and sandstone formations. Jaya Heights has tropical streets, canal walks, a viaduct, and the Crescent Spire. Scenery uses spatial instance batches so the renderer can skip out-of-view cells and distant detail. Culling is independent of the collision geometry.
+- The Sovereign S-88 is a four-engine jumbo with an upper cabin, the Orin N-70 is a single-aisle twinjet, and the Lumen L-31 is a long-haul widebody. The Vortex, Wren, and Kestrel have stronger wing joints to carry flight and scrape loads.
 - Three.js renders metallic and roughness materials, cascaded shadows, procedural cloud layers, water, bloom, and four camera modes. Audio uses oscillators and filtered noise. Spoken warnings use the browser’s speech synthesis when available.
 - Impact Analysis records four seconds of simulation after a substantial impact. Open it from the flight view during recording or once it is ready. The report includes speed, pitch, peak deceleration, impact impulse, structural damage, and an event timeline. The fictional occupant model uses each occupied cabin zone’s recorded acceleration, deformation, damage, and exposure to fire or water. The per-zone and overall counts are repeatable for the same flight data.
 
 Aircraft and structural coefficients are tuned for fictional game scenarios. Rigid-body joints drive fracture, and the renderer deforms the affected meshes.
 
-## Regenerate airframes
+## Regenerate Blender assets
 
-The game already includes the exported GLBs and roster thumbnails. To regenerate them, run the Blender exporter. Pass airframe IDs after `--` to export selected aircraft.
+The game already includes the exported GLBs and thumbnails. Pass airframe IDs after `--` to export selected aircraft. The scenery exporter generates the shared prop kit and Jaya Heights map thumbnail.
 
 ```powershell
 & 'C:/Program Files/Blender Foundation/Blender 5.3/blender.exe' --background --factory-startup --python-exit-code 1 --python tools/build_airframes.py
+& 'C:/Program Files/Blender Foundation/Blender 5.3/blender.exe' --background --factory-startup --python-exit-code 1 --python tools/build_scenery.py
 ```
 
 The [flight deck](https://www.figma.com/design/OjJh8WuGqGfJKMIcBo2GPk?node-id=1-2) and editable [impact report](https://www.figma.com/design/OjJh8WuGqGfJKMIcBo2GPk?node-id=2-8) are available in Figma.

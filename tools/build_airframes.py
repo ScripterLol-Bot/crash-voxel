@@ -83,9 +83,11 @@ def oval(name, parent, position, size, mat):
 
 def loft(name, rings, parent, mats, stripes=False, count=64, caps=True):
     vertices = []
-    for y, rx, rz, z in rings:
+    for y, rx, rz, z, *extra in rings:
+        crown = extra[0] if extra else 0
         vertices.extend((rx * math.cos(a * math.tau / count), y,
-                         z + rz * math.sin(a * math.tau / count)) for a in range(count))
+                         z + rz * math.sin(a * math.tau / count)
+                         + crown * max(0, math.sin(a * math.tau / count)) ** 2.4) for a in range(count))
     faces, indices = [], []
     for ring in range(len(rings) - 1):
         for a in range(count):
@@ -135,6 +137,67 @@ def tube_between(name, parent, start, end, radius, mat, sides=12):
     return obj
 
 
+def deck_crown(spec, station):
+    if not spec.get("deckHump"):
+        return 0
+    def smooth(a, b, value):
+        u = max(0, min(1, (value - a) / (b - a)))
+        return u * u * (3 - 2 * u)
+    return spec["radius"] * .56 * smooth(-.035, .23, station) * (1 - smooth(.395, .49, station))
+
+
+def shell_point(spec, knots, station, azimuth, lift=0):
+    a, b = next((a, b) for a, b in zip(knots, knots[1:]) if a[0] <= station <= b[0])
+    fraction = (station - a[0]) / (b[0] - a[0])
+    radius = spec["radius"]
+    r = (a[1] + (b[1] - a[1]) * fraction) * radius
+    z = (a[2] + (b[2] - a[2]) * fraction) * radius
+    crown = deck_crown(spec, a[0]) * (1 - fraction) + deck_crown(spec, b[0]) * fraction
+    under = math.sin(azimuth)
+    return ((r + lift) * math.cos(azimuth), station * spec["length"],
+            z + (r + lift) * under + crown * max(0, under) ** 2.4)
+
+
+def windshield(spec, parent, knots, glass, seals):
+    # Longitudinal/azimuth coordinates follow the same loft as the nose skin.
+    layouts = {
+        "atlas": [(.411, .468, 1.50), (.400, .451, 1.02), (.378, .425, .74), (.352, .397, .68)],
+        "meridian": [(.403, .463, 1.50), (.391, .448, 1.04), (.368, .421, .76), (.339, .387, .70)],
+        "titan": [(.410, .470, 1.50), (.404, .459, 1.04), (.383, .435, .73), (.351, .407, .63)],
+        "sovereign": [(.408, .460, 1.50), (.395, .448, 1.01), (.374, .421, .78), (.343, .393, .72)],
+    }
+    stations = layouts.get(spec["id"], [(.409, .470, 1.50), (.399, .452, 1.01),
+                                       (.372, .423, .73), (.339, .390, .67)])
+    r = spec["radius"]
+    def corner(left, right, u, v, side, lift):
+        aft = left[0] + (right[0] - left[0]) * u
+        forward = left[1] + (right[1] - left[1]) * u
+        angle = left[2] + (right[2] - left[2]) * u
+        angle += .14 * (1 - v) ** 1.1
+        angle = min(1.538, angle)
+        x, y, z = shell_point(spec, knots, aft + (forward - aft) * v, angle, lift)
+        return (x * side, y - parent.location.y, z)
+    for side in (1, -1):
+        for index, (left, right) in enumerate(zip(stations, stations[1:])):
+            for inset, lift, mat, name in [(0, r * .018, seals, "Flight deck gasket"),
+                                            (.062, r * .035, glass, "Flight deck glass")]:
+                grid = 8
+                verts = []
+                for row in range(grid + 1):
+                    v = inset + (1 - inset * 2) * row / grid
+                    for col in range(grid + 1):
+                        u = inset + (1 - inset * 2) * col / grid
+                        verts.append(corner(left, right, u, v, side, lift))
+                faces = []
+                for row in range(grid):
+                    for col in range(grid):
+                        i = row * (grid + 1) + col
+                        face = (i, i + grid + 1, i + grid + 2, i + 1)
+                        faces.append(face if side > 0 else tuple(reversed(face)))
+                pane = mesh(f"{name} {index + 1}", verts, faces, [mat], parent)
+                pane.data.materials[0].use_backface_culling = False
+
+
 def detail_shell(spec, parts, profiles, paint, accent, glass, metal):
     radius, length = spec["radius"], spec["length"]
     for name, knots in profiles[:-1]:
@@ -158,21 +221,9 @@ def detail_shell(spec, parts, profiles, paint, accent, glass, metal):
                     tube_between("Door outline", part, p, q, .009 * radius, metal, 8)
                 oval("Door handle", part, (side * ring * 1.014, y - radius * .12, .075 * radius),
                      (.018 * radius, .068 * radius, .024 * radius), accent)
-    if spec["id"] != "vortex":
-        parent = parts["nose"]
-        rings = profiles[-1][1]
-        for side in (-1, 1):
-            for start in (1, 2):
-                corners = []
-                for i, angle in ((start, .48), (start, 1.18), (start + 1, 1.22), (start + 1, .57)):
-                    y, r, z = rings[i]
-                    corners.append((side * radius * (r * math.cos(angle) + .022),
-                                    y * length - parent.location.y, radius * (z + r * math.sin(angle) + .024)))
-                if side > 0:
-                    corners.reverse()
-                mesh("Windshield glazing", corners, [(0, 1, 2, 3)], [glass], parent)
-                for p, q in zip(corners, corners[1:] + corners[:1]):
-                    tube_between("Windshield mullion", parent, p, q, radius * .012, paint, 8)
+    if spec["id"] != "vortex" and spec["engines"] != 1:
+        seals = material("Window seals", "#26363D", .14, .54)
+        windshield(spec, parts["nose"], profiles[-1][1], glass, seals)
     forward = parts["forward"]
     tube_between("Dorsal aerial", forward, (0, -.55 * radius, .83 * radius),
                  (0, -.89 * radius, 1.19 * radius), .022 * radius, metal)
@@ -244,7 +295,7 @@ def build_aircraft(spec):
     skin = material("Painted aluminum", spec["finish"], .46, .31)
     stripe = material("Livery pinstripe", spec["accent"], .36, .32)
     belly = material("Anodized underside", "#687586", .58, .42)
-    glass = material("Flight deck glazing", "#243946", .58, .16)
+    glass = material("Flight deck glazing", "#203749", .38, .19)
     steel = material("Machined titanium", "#8E9BA6", .81, .28)
     inner = material("Compressor interior", "#202733", .57, .44)
     rubber = material("Tire", "#1D2229", .10, .67)
@@ -261,6 +312,10 @@ def build_aircraft(spec):
     ]
     if is_jet:
         profiles[-1] = ("nose", [(.325, .975, 0), (.36, .78, -.03), (.4, .60, -.07), (.448, .35, -.10), (.49, .11, -.13), (.514, .015, -.14)])
+    if spec["id"] in ("atlas", "sovereign", "meridian", "orin", "lumen"):
+        profiles[-1] = ("nose", [(.325, .975, 0), (.352, .961, -.006), (.378, .923, -.022),
+            (.403, .850, -.057), (.429, .741, -.098), (.451, .609, -.144), (.474, .412, -.178),
+            (.488, .247, -.195), (.496, .112, -.196), (.50, .010, -.195)])
     if spec["id"] == "titan":
         profiles[0] = ("aft", [(-.50, .23, .57), (-.465, .47, .45), (-.422, .72, .31),
                                (-.376, .89, .15), (-.326, .98, .04), (-.28, 1, 0)])
@@ -272,7 +327,7 @@ def build_aircraft(spec):
         part = group("P_" + name, main, (0, origin, 0))
         parts[name] = part
         loft(name + " pressure shell",
-             [(y * length - origin, r * radius, r * radius * (.77 if is_jet else 1), z * radius) for y, r, z in rings],
+             [(y * length - origin, r * radius, r * radius * (.77 if is_jet else 1), z * radius, deck_crown(spec, y)) for y, r, z in rings],
              part, [skin, stripe, belly], stripes=True)
         if not is_jet and spec["id"] not in ("titan", "wren"):
             count = max(3, round((rings[-1][0] - rings[0][0]) * length / 1.1))
@@ -283,6 +338,10 @@ def build_aircraft(spec):
                 for sign in (-1, 1):
                     oval("Cabin porthole", part, (sign * radius * .963, y * length - origin, radius * .30),
                          (.052 * radius, .093 * radius, .097 * radius), glass)
+                    if spec.get("deckHump") and .19 < y < .32:
+                        x, pos, z = shell_point(spec, rings, y, .76, radius * .015)
+                        oval("Upper deck window", part, (sign * x, pos - origin, z),
+                             (.052 * radius, .078 * radius, .080 * radius), glass)
     detail_shell(spec, parts, profiles, skin, stripe, glass, steel)
     if spec["engines"] == 1:
         oval("Trainer canopy", parts["forward"], (0, -.045 * length, radius * .85),
@@ -314,7 +373,7 @@ def build_aircraft(spec):
               (side * span * .422 - out_x, wing_le - sweep * .82 - out_y, root * .37, wing_y + .43 * radius - out_z),
               (side * span * .50 - out_x, wing_le - sweep - out_y, tip, wing_y + .59 * radius - out_z)],
              outer, skin, thickness=.067)
-        if spec["id"] == "atlas":
+        if spec["id"] == "atlas" or spec.get("winglets"):
             wing("Raked winglet", [(wing_y + .57 * radius - out_z, wing_le - sweep - out_y, tip, side * span * .50 - out_x),
                  (wing_y + 1.22 * radius - out_z, wing_le - sweep - out_y - tip * .60, tip * .32,
                   side * span * .51 - out_x)], outer, stripe, True, .069)

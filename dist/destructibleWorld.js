@@ -1,6 +1,6 @@
 import {
   BoxGeometry, BufferAttribute, BufferGeometry, Color, CylinderGeometry, DataTexture, IcosahedronGeometry,
-  InstancedMesh, MathUtils, Matrix4, Mesh, MeshStandardMaterial,
+  MathUtils, Mesh, MeshStandardMaterial,
   LinearMipmapLinearFilter, PlaneGeometry, Quaternion, RepeatWrapping, RGBAFormat,
   ShaderMaterial, SRGBColorSpace, Vector3,
 } from 'three';
@@ -11,6 +11,7 @@ import { buildHarborScenery } from './harborScenery.js';
 import { GroundCrater } from './groundCrater.js';
 
 import { basinHeight, buildCinderBasin } from './cinderBasin.js';
+import { SceneryTiles, buildJayaHeights, cityCanal, populateScenery } from './sceneryDetails.js';
 
 const { clamp, lerp } = MathUtils;
 const HALF = 9200;
@@ -49,6 +50,11 @@ const river = (z) => -1130 + 180 * Math.sin(z * .00116);
 const valley = (z) => 276 * Math.sin(z * .0011) + 135 * Math.sin(z * .00232);
 
 function terrainHeight(map, x, z) {
+  if (map === 'jaya') {
+    const outer = smooth(2170, 4930, Math.hypot(x * .91, z + 280));
+    const city = 18.5 + 77 * outer * fbm(x * .00069, z * .00083);
+    return city - 3.4 * (1 - smooth(34, 79, Math.abs(x - cityCanal(z))));
+  }
   if (map === 'basin') return basinHeight(x, z, fbm);
   if (map === 'coast') {
     const shore = coastLine(z) - x;
@@ -76,6 +82,12 @@ function terrainHeight(map, x, z) {
 
 function terrainTint(map, x, y, z, slope) {
   const mottled = fbm(x / 120, z / 120);
+  if (map === 'jaya') {
+    const outer = smooth(1400, 3480, Math.hypot(x, z));
+    const grass = new Color('#587158').lerp(new Color('#395849'), mottled * .66);
+    const ground = new Color('#777768').lerp(new Color('#8b8063'), mottled);
+    return ground.lerp(grass, .27 + outer * .73);
+  }
   if (map === 'basin') {
     const band = Math.sin(y * .135 + mottled * 2.4) * .5 + .5;
     return new Color('#d7b583').lerp(new Color('#8c5037'), smooth(54, 174, y) * (.6 + band * .36))
@@ -189,16 +201,17 @@ export const spawnFor = (map) => ({
   city: new Vector3(-810, 365, 1800),
   alpine: new Vector3(70, 1045, 2540),
   basin: new Vector3(-330, 305, 1710),
+  jaya: new Vector3(38, 345, 1790),
 })[map].clone();
 
 export class Environment {
-  constructor({ map, scene, physics, prepareMaterial, effects, sun, lowQuality = false }) {
-    Object.assign(this, { map, scene, physics, prepareMaterial, effects, sun, lowQuality });
+  constructor({ map, scene, physics, prepareMaterial, effects, sun, kit, lowQuality = false }) {
+    Object.assign(this, { map, scene, physics, prepareMaterial, effects, sun, lowQuality, kit });
     this.time = 0;
     this.sections = [];
     this.fragments = [];
     this.waterContact = new Map();
-    this.batches = new Map();
+    this.tiles = new SceneryTiles(scene, lowQuality);
     this.materials = new Map();
     this.crater = new GroundCrater(this);
     this.damage = new SceneryDamage(this);
@@ -211,6 +224,8 @@ export class Environment {
     }
     if (map === 'alpine') this.makeAlpine();
     if (map === 'basin') buildCinderBasin(this, hash);
+    if (map === 'jaya') buildJayaHeights(this, hash);
+    else populateScenery(this, hash, coastLine, river, valley);
     this.commitBatches();
   }
 
@@ -409,8 +424,7 @@ export class Environment {
   }
 
   batch(key, geometry, material, position, size, rotation = UNIT_ROTATION) {
-    if (!this.batches.has(key)) this.batches.set(key, { geometry, material, matrices: [] });
-    this.batches.get(key).matrices.push(new Matrix4().compose(new Vector3(...position), rotation, new Vector3(...size)));
+    this.tiles.add(key, geometry, material, position, size, rotation);
   }
 
   box(position, size, color, kind) {
@@ -419,12 +433,7 @@ export class Environment {
   }
 
   commitBatches() {
-    for (const { geometry, material, matrices } of this.batches.values()) {
-      const mesh = new InstancedMesh(geometry, material, matrices.length);
-      for (let i = 0; i < matrices.length; i++) mesh.setMatrixAt(i, matrices[i]);
-      mesh.castShadow = mesh.receiveShadow = true;
-      this.scene.add(mesh);
-    }
+    this.tiles.commit();
   }
 
   section(position, size, color, kind = 'concrete', load = 1) {
@@ -615,6 +624,7 @@ export class Environment {
   }
 
   sync(cameraPosition, elapsed) {
+    this.tiles.update(cameraPosition);
     if (elapsed) this.damage.stageFractures();
     this.damage.shards.sync(this.time, cameraPosition);
     let retained = 0;

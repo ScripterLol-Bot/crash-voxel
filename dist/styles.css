@@ -75,6 +75,8 @@ h1,h2,h3,p{margin:0}
 .map-card::before,.map-card::after{content:"";position:absolute;inset:0;z-index:-1}
 .map-card::before{background:url("./assets/environments.png") var(--map-x) 51%/300% auto no-repeat}
 .map-card[data-id="basin"]::before{background: url("./assets/cinder-basin.webp") center 53%/cover no-repeat,linear-gradient(162deg,#c69c76 28%,#a15f40 48%,#78543c 67%,#482b20)}
+.map-card[data-id="jaya"]::before{background:url("./assets/jaya-heights.png") center 42%/cover no-repeat,#36525a}
+.map-card[data-id="jaya"]{grid-column:1/-1}
 .map-card::after{background:linear-gradient(0deg,#111812f5 1%,#10171483 44%,transparent 78%)}
 .map-copy{display:grid;grid-template-columns:21px 1fr;align-items:center;column-gap:7px;padding:10px}
 .map-copy svg{grid-row:1/3;width:17px;height:17px;color:#dce9a0}
