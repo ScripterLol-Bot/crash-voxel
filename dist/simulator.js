@@ -1,5 +1,4 @@
 import * as T from 'three';
-import { CSMShadowNode } from 'three/addons/csm/CSMShadowNode.js';
 import { SkyMesh } from 'three/addons/objects/SkyMesh.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { uniform } from 'three/tsl';
@@ -56,24 +55,14 @@ function lighting(scene, camera, renderer, mode, map, graphics) {
   const sunlight = new T.DirectionalLight(color, mode === 'dusk' ? 1.3 : 2.3);
   sunlight.position.copy(sun).multiplyScalar(250);
   sunlight.castShadow = graphics.shadows >= 0;
-  const city = map === 'city' || map === 'jaya';
-  let shadows;
   if (sunlight.castShadow) {
     const shadowResolution = [512, 1024, 1536, 2048][graphics.shadows];
     sunlight.shadow.mapSize.setScalar(shadowResolution);
-    sunlight.shadow.camera.near = .5;
-    sunlight.shadow.camera.far = 8700;
     sunlight.shadow.bias = -.000003;
     sunlight.shadow.normalBias = .35;
-    if (!city && graphics.shadows >= 1) {
-      shadows = new CSMShadowNode(sunlight, { maxFar: graphics.shadows === 1 ? 2250 : 4300,
-        cascades: graphics.shadows === 1 ? 2 : 3, mode: 'practical' });
-      shadows.fade = true;
-      sunlight.shadow.shadowNode = shadows;
-    } else {
-      Object.assign(sunlight.shadow.camera, { left: -720, right: 720, top: 720, bottom: -720, far: 2400 });
-      sunlight.shadow.camera.updateProjectionMatrix();
-    }
+    const reach = [310, 520, 690, 880][graphics.shadows];
+    Object.assign(sunlight.shadow.camera, { left: -reach, right: reach, top: reach, bottom: -reach, near: .5, far: 2600 });
+    sunlight.shadow.camera.updateProjectionMatrix();
   }
   scene.add(sunlight, sunlight.target);
   const shadowTarget = new T.Vector3(Infinity, Infinity, Infinity);
@@ -98,10 +87,10 @@ function lighting(scene, camera, renderer, mode, map, graphics) {
     }
   }
   return {
-    sun, shadows, reflections,
+    sun, reflections,
     update(time) {
       cloudClock.value = time;
-      if (sunlight.castShadow && !shadows && shadowTarget.distanceToSquared(camera.position) > 72 ** 2) {
+      if (sunlight.castShadow && shadowTarget.distanceToSquared(camera.position) > 72 ** 2) {
         shadowTarget.set(Math.round(camera.position.x / 64) * 64, camera.position.y - 65, Math.round(camera.position.z / 64) * 64);
         sunlight.target.position.copy(shadowTarget);
         sunlight.position.copy(shadowTarget).addScaledVector(sun, 1150);
@@ -116,7 +105,6 @@ function lighting(scene, camera, renderer, mode, map, graphics) {
 function destroyScene(sortie) {
   if (!sortie) return;
   const { scene, physics, light } = sortie;
-  light?.shadows?.dispose();
   light?.reflections?.dispose();
   if (scene) {
     const geometries = new Set(), materials = new Set(), textures = new Set();
@@ -154,24 +142,34 @@ function displayParts(craft) {
 }
 
 export async function startSimulation({ aircraft, map, options, context, returnToDeck }) {
-  const canvas = get('surface');
+  const previousCanvas = get('surface');
+  const canvas = previousCanvas.cloneNode(false);
   const flight = get('flight');
   const graphics = getGraphics(options.quality, options.graphics, isTouchDisplay());
-  const renderer = new T.WebGPURenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
-  try {
-    await renderer.init();
-  } catch (error) {
-    renderer.dispose();
-    throw error;
+  const gl = canvas.getContext('webgl2', { alpha: true, antialias: false, powerPreference: 'high-performance' });
+  if (!gl) throw new Error('This browser could not create a WebGL 2 context.');
+  const hdr = Boolean(gl.getExtension('EXT_color_buffer_float'));
+  // Three's node renderer also compiles the material and post shaders for WebGL 2.
+  const renderer = new T.WebGPURenderer({ canvas, context: gl, forceWebGL: true, antialias: false,
+    colorBufferType: hdr ? T.HalfFloatType : T.UnsignedByteType });
+  await renderer.init();
+  previousCanvas.replaceWith(canvas);
+  delete canvas.dataset.performance;
+  delete canvas.dataset.graphicsBackend;
+  delete canvas.dataset.msaa;
+  delete canvas.dataset.requestedMsaa;
+  if (!hdr) {
+    graphics.reflections = -1;
+    graphics.bloom = -1;
   }
-  const msaa = availableMSAA(renderer, graphics.msaa);
+  const msaa = availableMSAA(gl, graphics.msaa, hdr);
   renderer.setClearColor(0x7c90a6);
   renderer.outputColorSpace = T.SRGBColorSpace;
   renderer.toneMapping = T.ACESFilmicToneMapping;
   renderer.toneMappingExposure = options.sun === 'dusk' ? .91 : .84;
   renderer.shadowMap.enabled = graphics.shadows >= 0;
   renderer.shadowMap.type = T.PCFShadowMap;
-  const camera = new T.PerspectiveCamera(59, 1, .28, [15500, 27000, 42500, 60000][graphics.distance]);
+  const camera = new T.PerspectiveCamera(59, 1, 1.8, [15500, 27000, 42500, 60000][graphics.distance]);
   let post;
   const audio = new FlightAudio(context, aircraft);
   const maxSteps = graphics.profile === 'tablet' ? 5 : 6;
@@ -179,7 +177,8 @@ export async function startSimulation({ aircraft, map, options, context, returnT
   const contactVelocity = new T.Vector3();
   const otherVelocity = new T.Vector3();
   const events = new AbortController();
-  let sortie, stopped, building, frame, requested, renderPending;
+  let sortie, stopped, building, frame, requested, contextLost;
+  const pendingFrames = [];
   let visualElapsed = 0, resolutionScale = 1, framePressure = 0, lastResize = 0;
   const diagnostics = new URLSearchParams(location.search).has('perf');
   let stats = { since: 0, frames: 0, submitted: 0, blocked: 0, physics: 0, visual: 0, gpu: 0, steps: 0 };
@@ -224,7 +223,6 @@ export async function startSimulation({ aircraft, map, options, context, returnT
     post?.setSize(canvas.width, canvas.height);
     camera.aspect = width / height;
     camera.updateProjectionMatrix();
-    if (sortie?.light.shadows?.camera) sortie.light.shadows.updateFrustums();
   }
 
   function majorImpact(position, strength, details) {
@@ -252,7 +250,7 @@ export async function startSimulation({ aircraft, map, options, context, returnT
   }
 
   async function buildSortie() {
-    if (building) return;
+    if (building || contextLost) return;
     building = true;
     try {
       const scene = new T.Scene();
@@ -285,7 +283,7 @@ export async function startSimulation({ aircraft, map, options, context, returnT
       updateFailures();
       displayParts(sortie.craft);
       post?.dispose();
-      post = flightPost(renderer, scene, camera, graphics, msaa);
+      post = flightPost(renderer, scene, camera, graphics, msaa, hdr);
       post?.setSize(canvas.width, canvas.height);
       t = hudTimer = accumulated = shake = automatic = 0;
       visualElapsed = 0;
@@ -311,8 +309,8 @@ export async function startSimulation({ aircraft, map, options, context, returnT
     flight.classList.toggle('impact-view', index === 1 && !!impactLocation);
     get('attitude').hidden = index === 1 || index === 3;
     camera.fov = index === 2 ? 67 : index === 1 ? 47 : 59;
+    camera.near = index === 2 ? .28 : 1.8;
     camera.updateProjectionMatrix();
-    if (sortie?.light.shadows?.camera) sortie.light.shadows.updateFrustums();
     cameraReady = false;
   }
 
@@ -558,7 +556,8 @@ export async function startSimulation({ aircraft, map, options, context, returnT
       && velocity.length() > 26 && craft.contactCount === 0 && (velocity.y < -4 || anticipated > terrain + 22);
     const warning = terrainWarning ? 'PULL UP' : aero.stall && craft.contactCount === 0 ? 'STALL' : '';
     const wreck = cameraMode === 1 && impactLocation ? '' : 'AIRFRAME LOST · R TO RESTART';
-    setAlert(building && t > 0 ? 'RESETTING FLIGHT' : paused ? 'PAUSED' : craft.wrecked ? wreck : warning);
+    setAlert(contextLost ? 'GRAPHICS CONTEXT LOST · RETURN TO FLIGHT DECK'
+      : building && t > 0 ? 'RESETTING FLIGHT' : paused ? 'PAUSED' : craft.wrecked ? wreck : warning);
     if (!paused && !failureDialog.open && !craft.wrecked) audio.warning(warning);
     get('airspeed').textContent = craft.root.retired ? 0 : Math.round(t ? aero.indicated : aircraft.trimSpeed * 1.94);
     get('altitude').textContent = Math.round(position.y * 3.28084).toLocaleString('en-US');
@@ -595,7 +594,7 @@ export async function startSimulation({ aircraft, map, options, context, returnT
       if (stopped) return;
     }
     const command = control.sample(dt);
-    const stoppedTime = paused || building || failureDialog.open;
+    const stoppedTime = paused || building || contextLost || failureDialog.open;
     if (automatic > 0 && !stoppedTime) automatic = Math.max(0, automatic - dt);
     updateButtons();
     const simTime = (stoppedTime ? 0 : dt) * (slow || automatic > 0 ? .25 : 1);
@@ -613,8 +612,15 @@ export async function startSimulation({ aircraft, map, options, context, returnT
     audio.flushImpacts();
     report.tick(t);
     updateHud(dt, command);
-    const blocked = Boolean(renderPending);
-    if (!blocked && !(building || document.hidden)) {
+    while (pendingFrames.length) {
+      const { sync, submitted } = pendingFrames[0];
+      if (gl.clientWaitSync(sync, 0, 0) === gl.TIMEOUT_EXPIRED) break;
+      gl.deleteSync(sync);
+      pendingFrames.shift();
+      if (diagnostics) stats.gpu += performance.now() - submitted;
+    }
+    const blocked = pendingFrames.length >= 2;
+    if (!blocked && !(building || document.hidden || contextLost)) {
       const visualStart = diagnostics ? performance.now() : 0;
       sortie.craft.sync(visualElapsed, cameraMode === 2, sortie.aero.rpm);
       sortie.craft.retireSmallDebris(t, camera.position);
@@ -626,16 +632,12 @@ export async function startSimulation({ aircraft, map, options, context, returnT
       if (post) post.process.render();
       else renderer.render(sortie.scene, camera);
       if (diagnostics) { stats.visual += performance.now() - visualStart; stats.submitted++; }
-      const queue = renderer.backend.device?.queue;
-      if (queue) {
-        // Keep large city scenes from queuing frames faster than the GPU can draw them.
-        renderPending = queue.onSubmittedWorkDone();
-        const submit = diagnostics ? performance.now() : 0;
-        const complete = () => {
-          if (diagnostics) stats.gpu += performance.now() - submit;
-          renderPending = undefined;
-        };
-        renderPending.then(complete, complete);
+      if (graphics.economy || diagnostics) {
+        const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+        if (sync) {
+          pendingFrames.push({ sync, submitted: diagnostics ? performance.now() : 0 });
+          gl.flush();
+        }
       }
     }
     if (graphics.adaptive && dt > 0 && !document.hidden) {
@@ -678,6 +680,7 @@ export async function startSimulation({ aircraft, map, options, context, returnT
     audio.dispose();
     destroyScene(sortie);
     post?.dispose();
+    for (const { sync } of pendingFrames) gl.deleteSync(sync);
     renderer.dispose();
   }
 
@@ -691,6 +694,8 @@ export async function startSimulation({ aircraft, map, options, context, returnT
     window.addEventListener('resize', resize, { signal: events.signal });
     canvas.addEventListener('webglcontextlost', (event) => {
       event.preventDefault();
+      contextLost = true;
+      pendingFrames.length = 0;
       paused = true;
       setAlert('GRAPHICS CONTEXT LOST · RETURN TO FLIGHT DECK');
     }, { signal: events.signal });
@@ -708,7 +713,7 @@ export async function startSimulation({ aircraft, map, options, context, returnT
     }
     resize();
     await buildSortie();
-    canvas.dataset.graphicsBackend = renderer.backend.isWebGPUBackend ? 'WebGPU' : 'WebGL 2 compatibility';
+    canvas.dataset.graphicsBackend = 'WebGL 2';
     canvas.dataset.msaa = String(msaa);
     canvas.dataset.requestedMsaa = String(graphics.msaa);
     frame = requestAnimationFrame(loop);

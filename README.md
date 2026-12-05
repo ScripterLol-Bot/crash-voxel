@@ -30,6 +30,7 @@ crash-voxel/
 │   ├── sceneryDetails.js
 │   ├── sceneryDamage.js
 │   ├── groundCrater.js
+│   ├── terrainSurface.js
 │   ├── towerBatches.js
 │   ├── towerBreach.js
 │   ├── shards.js
@@ -75,7 +76,7 @@ crash-voxel/
 node --preserve-symlinks --preserve-symlinks-main tools/serve.mjs
 ```
 
-Open [http://127.0.0.1:5173](http://127.0.0.1:5173/) in a browser with WebGPU. The Three.js renderer can use its WebGL 2 compatibility backend when WebGPU is unavailable. WebGPU requires a secure context such as localhost or HTTPS. The project uses pinned CDN imports and requires internet access on first load. The contents of `dist/` can also be served by any static HTTP host.
+Open [http://127.0.0.1:5173](http://127.0.0.1:5173/) in a browser with WebGL 2. Three.js compiles the material and post-processing shaders for WebGL 2. The project uses pinned CDN imports and requires internet access on first load. The contents of `dist/` can also be served by any static HTTP host.
 
 To test on an iPad on the same private network, append `--host=0.0.0.0` and open the computer’s network address on port 5173. Touch controls work without a motion sensor. Browser motion permissions can require HTTPS.
 
@@ -102,7 +103,7 @@ The **Controls** dialog lists gamepad mappings. Tap **Touch** in the flight tool
 
 **Automatic** uses the Tablet graphics profile on iPad and other touch-first devices. Tablet adjusts render resolution when frame rendering falls behind. **Medium** adds lighting and shadows at a lower render cost than High. **High** adds cloud rim lighting, ocean glints and wave crests, higher-resolution shadows, and cinematic color grading. Low Quality fixes resolution at a lower setting.
 
-Open **Settings → Advanced Graphics Settings** to override individual preset values. Edits are saved locally and apply to the next flight. **Reset to preset** clears the overrides. MSAA depends on the graphics backend and the game reports the sample count used by the last flight. On WebGPU a request for 8x or 16x falls back to 4x, while a request for 2x uses no MSAA. Image and camera motion blur have independent shader sample counts.
+Open **Settings → Advanced Graphics Settings** to override individual preset values. Edits are saved locally and apply to the next flight. **Reset to preset** clears the overrides. MSAA uses the highest sample count the device supports at or below the request. The panel reports the sample count from the last flight. Image and camera motion blur have independent shader sample counts.
 
 Add `?perf=1` to the game URL to enable local performance counters. After launching a flight, inspect the `data-performance` attribute on the `surface` canvas for frame submissions per second, render pixels, average physics step time, render preparation and submission time, and how often a previous GPU submission was still in flight.
 
@@ -116,7 +117,7 @@ Open **Failures** in flight to cut power to one engine, trigger an **Engine Flam
 - Towers in Glass District and the Jaya Heights high-rise blocks use localized façade damage. Small debris can chip a face. In a heavy breakthrough, swept collision tests release the affected cells, and dust can vent through the far side if the opening reaches it.
 - Coldfall Range has hillside hamlets and lookout posts, and Cinder Basin has outposts and sandstone formations. Jaya Heights has tropical streets, canal walks, a viaduct, and the Crescent Spire. Scenery uses spatial instance batches so the renderer can skip out-of-view cells and distant detail. Culling is independent of the collision geometry.
 - The Sovereign S-88 is a four-engine jumbo with an upper cabin, the Orin N-70 is a single-aisle twinjet, and the Lumen L-31 is a long-haul widebody. The Vortex, Wren, and Kestrel have stronger wing joints to carry flight and scrape loads.
-- Three.js renders metallic and roughness materials, cascaded shadows, procedural cloud layers, water, bloom, and four camera modes. Audio uses oscillators and filtered noise. Spoken warnings use the browser’s speech synthesis when available.
+- Three.js renders metallic and roughness materials, camera-following sun shadows, procedural cloud layers, water, bloom, and four camera modes. Audio uses oscillators and filtered noise. Spoken warnings use the browser’s speech synthesis when available.
 - Impact Analysis records four seconds of simulation after a substantial impact. Open it from the flight view during recording or once it is ready. The report includes speed, pitch, peak deceleration, impact impulse, structural damage, and an event timeline. The fictional occupant model uses each occupied cabin zone’s recorded acceleration, deformation, damage, and exposure to fire or water. The per-zone and overall counts are repeatable for the same flight data.
 
 Aircraft and structural coefficients are tuned for fictional game scenarios. Rigid-body joints drive fracture, and the renderer deforms the affected meshes.

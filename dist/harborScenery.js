@@ -13,7 +13,7 @@ function structure(env, position, size, color, name, kind = 'concrete') {
   return section;
 }
 
-function pavedRoad(env, points, width) {
+function pavedRoad(env, points, width, lift = .24, marked = true) {
   const path = [];
   for (let i = 1; i < points.length; i++) {
     const [x, z] = points[i - 1];
@@ -24,8 +24,8 @@ function pavedRoad(env, points, width) {
   const [x, z] = points.at(-1);
   path.push(new Vector3(x, 0, z));
   const material = env.material(pavement);
-  ribbon(env, path, width, material, { surfaceLift: .24 });
-  if (width >= 12) ribbon(env, path, .23, env.material('#d4c99d'), { surfaceLift: .31 });
+  ribbon(env, path, width, material, { surfaceLift: lift });
+  if (marked && width >= 12) ribbon(env, path, .23, env.material('#d4c99d'), { surfaceLift: lift + .09 });
 }
 
 function cargoStack(env, x, y, z, rows, seed) {
@@ -82,7 +82,7 @@ function buildCargoPort(env, coastLine) {
     const warehouse = structure(env, [xLand, base + 9, z + offset], [68, 18, 96], concrete, 'Port warehouse');
     warehouse.above = structure(env, [xLand, base + 19, z + offset], [72, 2, 100], '#52697a', 'Warehouse roof');
     for (const door of [-27, 0, 27]) env.box([xLand + 34.5, base + 5.5, z + offset + door], [1.1, 9, 15], steel, 'concrete');
-    pavedRoad(env, [[xLand + 35, z + offset], [x + 4, z + offset]], 14);
+    pavedRoad(env, [[xLand + 35, z + offset], [x - 62, z + offset]], 14, .20, false);
   }
   pavedRoad(env, [[x - 180, -1060], [x - 175, -878], [x - 163, -659], [x - 155, -340], [x - 202, -182], [380, -150]], 18);
 }
@@ -92,7 +92,7 @@ function buildCoastalTown(env) {
   const walls = ['#a4987c', '#c9bd9e', '#96a5a4', '#b1a597'];
   pavedRoad(env, [[285, -680], [285, 1250], [335, 1490], [530, 1540], [660, 1390]], 19);
   for (const [row, z] of [265, 465, 665, 865, 1065, 1265].entries()) {
-    pavedRoad(env, [[285, z], [365, z - 15], [454, z - 15], [514, z + 15]], 12);
+    pavedRoad(env, [[285, z], [365, z - 15], [454, z - 15], [514, z + 15]], 12, .20, false);
     for (let i = 0; i < 6; i++) {
       const x = 336 + (i % 3) * 55;
       const blockZ = z + (i < 3 ? -53 : 55);
@@ -115,7 +115,7 @@ export function buildHarborScenery(env, coastLine) {
   buildCoastalTown(env);
   const z = 1530;
   const x = coastLine(z) - 155;
-  const base = env.height(x, z);
+  const base = env.foundation(x, z, 10.7, 10.7, '#aaa499');
   const lighthouse = structure(env, [x, base + 16, z], [9, 32, 9], '#ded8c9', 'Lighthouse');
   lighthouse.mesh.geometry.dispose();
   lighthouse.mesh.geometry = new CylinderGeometry(3.4, 4.5, 32, 14);

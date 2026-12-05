@@ -1,4 +1,4 @@
-import { MeshBasicNodeMaterial, PostProcessing, Vector2 } from 'three';
+import { HalfFloatType, MeshBasicNodeMaterial, PostProcessing, UnsignedByteType, Vector2 } from 'three';
 import { bloom } from 'three/addons/tsl/display/BloomNode.js';
 import { cameraPosition, color, float, mix, normalWorld, pass, positionGeometry, positionWorld,
   smoothstep, texture, uniform, uv, vec2, vec3, vec4 } from 'three/tsl';
@@ -78,11 +78,11 @@ export function waterMaterial(clock, sun, tint, haze, lowQuality, highQuality = 
   return material;
 }
 
-export function flightPost(renderer, scene, camera, graphics, msaa) {
+export function flightPost(renderer, scene, camera, graphics, msaa, hdr = true) {
   const { bloom: bloomQuality, grading, blur, motionBlur } = graphics;
   if (!msaa && bloomQuality < 0 && grading < 0 && !blur && !motionBlur) return null;
   const process = new PostProcessing(renderer);
-  const input = pass(scene, camera, { samples: msaa });
+  const input = pass(scene, camera, { samples: msaa, type: hdr ? HalfFloatType : UnsignedByteType });
   const sceneColor = input.getTextureNode('output');
   const lights = bloomQuality < 0 ? null : bloom(sceneColor, [.12, .23, .31, .40][bloomQuality],
     [.18, .23, .27, .36][bloomQuality], [1.7, 1.5, 1.35, 1.2][bloomQuality]);

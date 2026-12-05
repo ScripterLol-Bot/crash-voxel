@@ -68,13 +68,9 @@ export function isTouchDisplay() {
     || (navigator.maxTouchPoints > 1 && /iPad|Macintosh/.test(navigator.userAgent));
 }
 
-export function availableMSAA(renderer, requested) {
+export function availableMSAA(gl, requested, hdr) {
   if (!requested) return 0;
-  // WebGPU accepts one sample (disabled) or four samples per attachment.
-  if (renderer.backend.isWebGPUBackend) return requested >= 4 ? 4 : 0;
-  const gl = renderer.backend.getContext();
-  // The HDR scene pass resolves an RGBA16F color buffer and a DEPTH_COMPONENT24 texture.
-  const color = gl.getInternalformatParameter(gl.RENDERBUFFER, gl.RGBA16F, gl.SAMPLES);
+  const color = gl.getInternalformatParameter(gl.RENDERBUFFER, hdr ? gl.RGBA16F : gl.RGBA8, gl.SAMPLES);
   const depth = gl.getInternalformatParameter(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, gl.SAMPLES);
   return [16, 8, 4, 2].find((count) => count <= requested && color?.includes(count) && depth?.includes(count)) ?? 0;
 }

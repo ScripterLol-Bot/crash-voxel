@@ -29,7 +29,7 @@ export function basinHeight(x, z, noise) {
   return lerp(floor + mesa, 46, grade);
 }
 
-function road(env, points) {
+function road(env, points, surfaceLift = .17) {
   const route = [];
   for (let i = 1; i < points.length; i++) {
     const [x, z] = points[i - 1];
@@ -38,7 +38,7 @@ function road(env, points) {
     for (let j = 0; j < steps; j++) route.push(new Vector3(lerp(x, nextX, j / steps), 0, lerp(z, nextZ, j / steps)));
   }
   route.push(new Vector3(points.at(-1)[0], 0, points.at(-1)[1]));
-  ribbon(env, route, 12, env.material('#53463f'), { surfaceLift: .10 });
+  ribbon(env, route, 12, env.material('#53463f'), { surfaceLift });
 }
 
 function building(env, x, z, width, depth, height, name) {
@@ -66,7 +66,9 @@ export function buildCinderBasin(env, seed) {
     env.box([runwayX, runwayY + .035, z], [.72, .06, 18], '#eaddb9', 'concrete');
   }
   road(env, [[-356, 270], [-424, 275], [-452, 230], [-452, -820], [-620, -1010], [-880, -1010]]);
-  road(env, [[-452, -380], [-137, -390], [90, -420], [260, -490], [377, -740], [570, -850]]);
+  // The crossing ends at either side of the runway. Its asphalt stays below the runway cap.
+  road(env, [[-452, -380], [-355.8, -383]], .13);
+  road(env, [[-304.2, -385], [-137, -390], [90, -420], [260, -490], [377, -740], [570, -850]]);
   for (const [z, width, depth, height] of [[192, 74, 51, 19], [75, 66, 46, 16], [-71, 56, 43, 13], [-175, 68, 48, 17]]) {
     building(env, -510, z, width, depth, height, 'Test range hangar');
   }

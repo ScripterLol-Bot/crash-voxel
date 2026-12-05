@@ -10,6 +10,7 @@ import { SceneryDamage } from './sceneryDamage.js';
 import { buildHarborScenery } from './harborScenery.js';
 import { GroundCrater } from './groundCrater.js';
 import { terrainColor, waterMaterial } from './renderNodes.js';
+import { partitionSurface } from './terrainSurface.js';
 import { uniform } from 'three/tsl';
 
 import { basinHeight, buildCinderBasin } from './cinderBasin.js';
@@ -267,6 +268,7 @@ export class Environment {
     }
     this.physics.addFixed(RAPIER.ColliderDesc.trimesh(vertices, triangles), [0, 0, 0], { type: 'terrain' });
     this.terrainGrid = { vertices, count, step };
+    this.surfaceGrid = { origin: -HALF, step: step * detail, cells: CUTS / detail };
   }
 
   makeWater() {
@@ -292,14 +294,28 @@ export class Environment {
     return this.sampleTerrain(x, z, this.lowQuality ? 2 : 1);
   }
 
-  foundation(x, z, width, depth, material) {
-    const ground = [this.surfaceHeight(x, z), this.height(x, z)];
-    for (const dx of [-width / 2, width / 2]) {
-      for (const dz of [-depth / 2, depth / 2]) ground.push(this.surfaceHeight(x + dx, z + dz), this.height(x + dx, z + dz));
+  groundSpan(x, z, width, depth) {
+    const h = width / 2, d = depth / 2;
+    const bounds = [[x - h, z - d], [x + h, z - d], [x + h, z + d], [x - h, z + d]];
+    let min = Infinity, max = -Infinity;
+    const visit = (sample) => (face) => {
+      for (const [px, pz] of face) {
+        const y = sample.call(this, px, pz);
+        min = Math.min(min, y);
+        max = Math.max(max, y);
+      }
+    };
+    partitionSurface(bounds, this.surfaceGrid, visit(this.surfaceHeight));
+    if (this.lowQuality) {
+      partitionSurface(bounds, { origin: -HALF, step: this.terrainGrid.step, cells: CUTS }, visit(this.height));
     }
-    const bottom = Math.min(...ground) - .32;
-    const floor = Math.max(...ground) + .10;
-    if (floor - bottom <= .6) return floor - .16;
+    return max === -Infinity ? [this.height(x, z), this.height(x, z)] : [min, max];
+  }
+
+  foundation(x, z, width, depth, material) {
+    const [lowest, highest] = this.groundSpan(x, z, width, depth);
+    const bottom = lowest - .25;
+    const floor = highest + .06;
     this.box([x, (bottom + floor) / 2, z], [width, floor - bottom, depth], material, 'concrete');
     return floor;
   }
@@ -429,14 +445,17 @@ export class Environment {
         if (bank < 322) continue;
         const hunt = Math.hypot(x - 210, (z + 460) * .86);
         const core = 1 - smooth(340, 2050, hunt);
-        const ground = 12.35;
+        const [blockBottom, blockTop] = this.groundSpan(x, z, 117, 116);
+        const ground = Math.max(12.35, blockTop + .06);
         const plaza = hash(i + 19, j + 22) < .112;
-        this.box([x, ground, z], [117, .26, 116], plaza ? '#596b48' : '#7b7f77', 'concrete');
+        const pavement = ground + .13;
+        const bottom = Math.min(blockBottom - .15, ground - .13);
+        this.box([x, (bottom + pavement) / 2, z], [117, pavement - bottom, 116], plaza ? '#596b48' : '#7b7f77', 'concrete');
         if (plaza) {
-          this.box([x, 12.7, z], [102, .20, 5.5], '#a6a394', 'concrete');
-          for (const side of [-1, 1]) this.box([x, 12.7, z + side * 25.375], [5.5, .20, 45.25], '#a6a394', 'concrete');
+          this.box([x, ground + .25, z], [102, .20, 5.5], '#a6a394', 'concrete');
+          for (const side of [-1, 1]) this.box([x, ground + .25, z + side * 25.375], [5.5, .20, 45.25], '#a6a394', 'concrete');
           for (let k = 0; k < 12; k++) {
-            this.batch('city gardens', shrubs, foliage, [x + (hash(i, k + j) - .5) * 94, 15.4,
+            this.batch('city gardens', shrubs, foliage, [x + (hash(i, k + j) - .5) * 94, ground + 3.8,
               z + (hash(j, k + i) - .5) * 92], [1.5, 1.22, 1.5]);
           }
         } else {
@@ -470,16 +489,16 @@ export class Environment {
           }
           if (core > .30 && hash(i + 3, j + 35) > .42
               && (Math.abs(cx - x + 34) > width * .5 + 16 || Math.abs(cz - z - 36) > depth * .5 + 13)) {
-            this.section([x - 34, 21, z + 36], [28, 17.2, 23], '#a69886', 'concrete', .82);
+            this.section([x - 34, ground + 8.65, z + 36], [28, 17.2, 23], '#a69886', 'concrete', .82);
           }
         }
 
         const roadX = x + 71, roadZ = z + 72;
-        this.box([roadX, 12.46, z], [21, .22, 144], '#383f44', 'concrete');
-        this.box([x, 12.46, roadZ], [121, .22, 21], '#383f44', 'concrete');
+        const north = this.foundation(roadX, z, 21, 144, '#383f44');
+        const east = this.foundation(x, roadZ, 121, 21, '#383f44');
         for (const n of [-47, -24, 0, 24, 47]) {
-          this.box([roadX, 12.58, z + n], [.27, .03, 11], '#bfaa72', 'concrete');
-          this.box([x + n, 12.58, roadZ], [11, .03, .27], '#bfaa72', 'concrete');
+          this.box([roadX, north + .035, z + n], [.27, .03, 11], '#bfaa72', 'concrete');
+          this.box([x + n, east + .035, roadZ], [11, .03, .27], '#bfaa72', 'concrete');
         }
         if (core > .32 && j % 2 === 0) {
           this.box([roadX - 12, 17, roadZ - 14], [.40, 8.5, .40], '#68747b', 'concrete');
@@ -517,8 +536,8 @@ export class Environment {
     for (let z = -2350; z <= 1720; z += 53) {
       for (const side of [-1, 1]) {
         const x = river(z) + side * 303;
-        this.box([x, 11.99, z], [15, 1.6, 54], '#8f958c', 'concrete');
-        if (z % 5 < 2) this.box([x, 16.1, z], [.22, 7, .22], '#485b67', 'concrete');
+        const top = this.foundation(x, z, 15, 53, '#8f958c');
+        if (z % 5 < 2) this.box([x, top + 3.5, z], [.22, 7, .22], '#485b67', 'concrete');
       }
     }
   }
@@ -531,7 +550,7 @@ export class Environment {
     for (let i = 0; i < 2100; i += this.lowQuality ? 2 : 1) {
       const x = -3600 + hash(i + 1, 39) * 4400;
       const z = (hash(i, 104) - .5) * 7800;
-      const y = this.height(x, z);
+      const y = this.surfaceHeight(x, z);
       if (y < 14 || x > coastLine(z) - 78 || (x > -900 && x < 140 && Math.abs(z) < 2210)) continue;
       const wide = .6 + hash(i, 47) * 1.2;
       const high = 5 + hash(i, 83) * 13;
@@ -550,7 +569,7 @@ export class Environment {
       const z = (hash(i, 88) - .5) * 9700;
       const slopeDistance = 150 + hash(i, 21) ** 1.52 * 3170;
       const x = valley(z) + (i % 2 ? -1 : 1) * slopeDistance;
-      const y = this.height(x, z);
+      const y = this.surfaceHeight(x, z);
       if (y < 740 && hash(i, 67) > .21 + .38 * fbm(x / 480, z / 420)) {
         const tall = 7 + hash(i, 2) * 19;
         const color = i % foliage.length;
@@ -578,7 +597,9 @@ export class Environment {
     for (let i = 0; i < 17; i++) {
       const z = -685 + i * 38;
       const x = valley(z) - 154 - hash(i, 10) * 42;
-      const base = this.section([x, this.height(x, z) + 4.2, z], [14, 8.4, 20], i % 2 ? '#a3987c' : '#665347', 'concrete', .56);
+      const walls = i % 2 ? '#a3987c' : '#665347';
+      const floor = this.foundation(x, z, 14, 20, walls);
+      const base = this.section([x, floor + 4.2, z], [14, 8.4, 20], walls, 'concrete', .56);
       this.box([x, base.mesh.position.y + 5.3, z], [15, 2.25, 21], '#495252', 'concrete');
       this.box([x + 7.14, base.mesh.position.y + .45, z], [.18, 1.9, 5.2], '#eadabb', 'light');
     }
