@@ -219,14 +219,29 @@
     <header><div><span class="micro orange">FLIGHT DECK</span><h2>Simulation Settings</h2></div><button data-close aria-label="Close settings" class="icon-button"><svg><use href="#i-close"></use></svg></button></header>
     <label>Weather<select id="weather"><option value="clear">Clear air</option><option value="gusty">Gusts & shear</option></select></label>
     <label>Time of day<select id="sun"><option value="golden">Golden hour</option><option value="day">Daylight</option><option value="dusk">Dusk</option></select></label>
-    <label>Graphics quality<select id="quality"><option value="standard">Automatic</option><option value="high">High</option><option value="tablet">Tablet</option><option value="low">Low Quality</option></select></label>
-    <p class="quality-description">High adds detailed cloud and water shaders, sharper shadows, and cinematic lighting. Automatic uses Tablet graphics on touch devices.</p>
+    <label>Graphics quality<select id="quality"><option value="standard">Automatic</option><option value="low">Low Quality</option><option value="medium">Medium</option><option value="high">High</option><option value="tablet">Tablet</option></select></label>
+    <p class="quality-description">Automatic uses Tablet graphics on touch devices.</p>
+    <button id="open-graphics" type="button" class="report-secondary" aria-haspopup="dialog">Advanced Graphics Settings</button>
     <label>Automatic impact camera<input id="auto-camera" type="checkbox" checked></label>
     <label>Flight mode<select id="failure-mode"><option value="free">Free flight</option><option value="random">Random failures</option></select></label>
     <p class="quality-description">Get one surprise fault per flight in Random failures mode.</p>
     <label>Flight audio<input id="sound" type="checkbox" checked></label>
     <label>Tablet tilt<button id="tilt" type="button">Enable tilt</button></label>
     <p id="tilt-status" role="status"></p>
+  </dialog>
+  <dialog id="graphics-dialog" class="dialog settings-dialog graphics-dialog" aria-labelledby="graphics-title">
+    <header><div><h2 id="graphics-title">Advanced Graphics Settings</h2>
+      <p class="quality-description">Overrides apply on the next launch. Use preset follows your selected graphics preset.</p></div>
+      <button type="button" data-close aria-label="Close advanced graphics" class="icon-button"><svg><use href="#i-close"></use></svg></button>
+    </header>
+    <div id="graphics-options" class="graphics-options"></div>
+    <p class="quality-description">Resolution levels target 65%, 85%, 100%, or 125% of native resolution, with pixel limits. Blur options set shader sample counts.</p>
+    <p class="quality-description">WebGPU supports 4x MSAA. WebGL 2 sample counts depend on the device. Unsupported choices use the closest supported setting at or below the request.</p>
+    <p id="graphics-result" class="quality-description" role="status" hidden></p>
+    <footer class="graphics-actions">
+      <button id="reset-graphics" type="button" class="report-secondary">Reset to preset</button>
+      <button type="button" class="report-secondary" data-close>Done</button>
+    </footer>
   </dialog>
   <noscript><div class="launch-state">Enable JavaScript to load the flight deck.</div></noscript>
   <script type="module" src="./main.js"></script>

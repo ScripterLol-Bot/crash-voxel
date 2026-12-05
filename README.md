@@ -12,6 +12,7 @@ crash-voxel/
 │   ├── main.js
 │   ├── simulator.js
 │   ├── renderNodes.js
+│   ├── graphicsSettings.js
 │   ├── physics.js
 │   ├── aerodynamics.js
 │   ├── aircraft.js
@@ -99,7 +100,9 @@ Import the GitHub repository and leave **Root Directory** at the repository root
 
 The **Controls** dialog lists gamepad mappings. Tap **Touch** in the flight toolbar to show the stick, throttle, and function buttons. If enabled in **Settings**, the tilt reference is captured when the simulator receives the first sensor reading after launch.
 
-**Automatic** uses the Tablet graphics profile on iPad and other touch-first devices. Tablet adjusts render resolution when frame rendering falls behind and uses simpler lighting, terrain, and water shading. **High** adds cloud rim lighting, ocean glints and wave crests, higher-resolution shadows, and cinematic color grading. Low Quality fixes resolution at a lower setting.
+**Automatic** uses the Tablet graphics profile on iPad and other touch-first devices. Tablet adjusts render resolution when frame rendering falls behind. **Medium** adds lighting and shadows at a lower render cost than High. **High** adds cloud rim lighting, ocean glints and wave crests, higher-resolution shadows, and cinematic color grading. Low Quality fixes resolution at a lower setting.
+
+Open **Settings → Advanced Graphics Settings** to override individual preset values. Edits are saved locally and apply to the next flight. **Reset to preset** clears the overrides. MSAA depends on the graphics backend and the game reports the sample count used by the last flight. On WebGPU a request for 8x or 16x falls back to 4x, while a request for 2x uses no MSAA. Image and camera motion blur have independent shader sample counts.
 
 Add `?perf=1` to the game URL to enable local performance counters. After launching a flight, inspect the `data-performance` attribute on the `surface` canvas for frame submissions per second, render pixels, average physics step time, render preparation and submission time, and how often a previous GPU submission was still in flight.
 

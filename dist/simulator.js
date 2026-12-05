@@ -15,6 +15,7 @@ import { FlightAudio } from './audio.js';
 import { InputControls } from './inputControls.js';
 import { ImpactReport } from './impactReport.js';
 import { isBasinRunwayContact } from './cinderBasin.js';
+import { availableMSAA, getGraphics, isTouchDisplay } from './graphicsSettings.js';
 
 const get = (id) => document.getElementById(id);
 const { clamp, radToDeg } = T.MathUtils;
@@ -24,66 +25,70 @@ const RIGHT = new T.Vector3(1, 0, 0);
 const Z = new T.Vector3(0, 0, 1);
 const CAMERAS = ['Chase', 'Cinematic', 'Cockpit', 'Orbit'];
 
-function lighting(scene, camera, renderer, mode, map, lowQuality, highQuality) {
+function lighting(scene, camera, renderer, mode, map, graphics) {
   const color = new T.Color(mode === 'dusk' ? '#ffd0a9' : mode === 'day' ? '#fff5dd' : '#ffd2a0');
   const elevation = mode === 'day' ? .89 : mode === 'dusk' ? .085 : .31;
   const sun = new T.Vector3(-.94, elevation, .31).normalize();
   scene.fog = new T.FogExp2(mode === 'dusk' ? '#7d91a4' : map === 'alpine' ? '#b2c4ce' : map === 'basin' ? '#d1b7a2' : '#b4c9d3', map === 'city' ? .000159 : .000124);
   const hemisphere = new T.HemisphereLight(mode === 'dusk' ? '#9bb4ec' : '#c5dbfa', '#77766a', mode === 'dusk' ? .96 : 1.23);
   scene.add(hemisphere);
-  if (lowQuality) {
-    scene.background = scene.fog.color.clone();
-    const sunlight = new T.DirectionalLight(color, mode === 'dusk' ? 1.3 : 2.3);
-    sunlight.position.copy(sun);
-    scene.add(sunlight);
-    return { sun };
+  scene.background = scene.fog.color.clone();
+  if (graphics.clouds >= 0) {
+    const sky = new SkyMesh();
+    sky.scale.setScalar(48500);
+    sky.turbidity.value = mode === 'day' ? 4 : 7;
+    sky.rayleigh.value = mode === 'dusk' ? 1.85 : 2.45;
+    sky.mieCoefficient.value = .0094;
+    sky.mieDirectionalG.value = .79;
+    sky.sunPosition.value.copy(sun);
+    scene.add(sky);
   }
-  const sky = new SkyMesh();
-  sky.scale.setScalar(48500);
-  sky.turbidity.value = mode === 'day' ? 4 : 7;
-  sky.rayleigh.value = mode === 'dusk' ? 1.85 : 2.45;
-  sky.mieCoefficient.value = .0094;
-  sky.mieDirectionalG.value = .79;
-  sky.sunPosition.value.copy(sun);
-  scene.add(sky);
-  const room = new RoomEnvironment();
-  const generator = new T.PMREMGenerator(renderer);
-  const reflections = generator.fromScene(room, .04);
-  room.dispose();
-  generator.dispose();
-  scene.environment = reflections.texture;
-  scene.environmentIntensity = mode === 'dusk' ? .58 : .77;
+  let reflections;
+  if (graphics.reflections >= 0) {
+    const room = new RoomEnvironment();
+    const generator = new T.PMREMGenerator(renderer);
+    reflections = generator.fromScene(room, [.035, .03, .024, .012][graphics.reflections]);
+    room.dispose();
+    generator.dispose();
+    scene.environment = reflections.texture;
+    scene.environmentIntensity = (mode === 'dusk' ? .58 : .77) * [.44, .75, 1, 1.16][graphics.reflections];
+  }
   const sunlight = new T.DirectionalLight(color, mode === 'dusk' ? 1.3 : 2.3);
   sunlight.position.copy(sun).multiplyScalar(250);
-  sunlight.castShadow = true;
-  const shadowResolution = highQuality ? 2048 : 1536;
-  sunlight.shadow.mapSize.set(shadowResolution, shadowResolution);
-  sunlight.shadow.camera.near = .5;
-  sunlight.shadow.camera.far = 8700;
-  sunlight.shadow.bias = -.000003;
-  sunlight.shadow.normalBias = .35;
+  sunlight.castShadow = graphics.shadows >= 0;
   const city = map === 'city' || map === 'jaya';
-  const shadows = city ? null : new CSMShadowNode(sunlight, { maxFar: 4300, cascades: 3, mode: 'practical' });
-  if (shadows) {
-    shadows.fade = true;
-    sunlight.shadow.shadowNode = shadows;
-  } else {
-    Object.assign(sunlight.shadow.camera, { left: -720, right: 720, top: 720, bottom: -720, far: 2400 });
-    sunlight.shadow.camera.updateProjectionMatrix();
+  let shadows;
+  if (sunlight.castShadow) {
+    const shadowResolution = [512, 1024, 1536, 2048][graphics.shadows];
+    sunlight.shadow.mapSize.setScalar(shadowResolution);
+    sunlight.shadow.camera.near = .5;
+    sunlight.shadow.camera.far = 8700;
+    sunlight.shadow.bias = -.000003;
+    sunlight.shadow.normalBias = .35;
+    if (!city && graphics.shadows >= 1) {
+      shadows = new CSMShadowNode(sunlight, { maxFar: graphics.shadows === 1 ? 2250 : 4300,
+        cascades: graphics.shadows === 1 ? 2 : 3, mode: 'practical' });
+      shadows.fade = true;
+      sunlight.shadow.shadowNode = shadows;
+    } else {
+      Object.assign(sunlight.shadow.camera, { left: -720, right: 720, top: 720, bottom: -720, far: 2400 });
+      sunlight.shadow.camera.updateProjectionMatrix();
+    }
   }
   scene.add(sunlight, sunlight.target);
   const shadowTarget = new T.Vector3(Infinity, Infinity, Infinity);
   const cloudClock = uniform(0);
-  const cloudGeometry = new T.PlaneGeometry(1, 1);
+  const cloudsPerLayer = [5, 12, 27, 27][graphics.clouds] ?? 0;
+  const cloudGeometry = cloudsPerLayer ? new T.PlaneGeometry(1, 1) : null;
   const clouds = [];
   for (let layer = 0; layer < 2; layer++) {
-    for (let i = 0; i < 27; i++) {
+    for (let i = 0; i < cloudsPerLayer; i++) {
       const seed = i * 37.129 + layer * 28.411;
       const rand = (offset) => {
         const value = Math.sin(seed * 1.71 + offset * 5.66) * 45718.12;
         return value - Math.floor(value);
       };
-      const material = cloudMaterial(rand(5), cloudClock, mode === 'dusk', highQuality);
+      const material = cloudMaterial(rand(5), cloudClock, mode === 'dusk', graphics.clouds === 3);
       const cloud = new T.Mesh(cloudGeometry, material);
       cloud.position.set((rand(0) - .5) * 18000, 1150 + layer * 1120 + rand(1) * 400, (rand(2) - .53) * 18000);
       cloud.scale.set(650 + rand(3) * 1400, 185 + rand(4) * 480, 1);
@@ -96,7 +101,7 @@ function lighting(scene, camera, renderer, mode, map, lowQuality, highQuality) {
     sun, shadows, reflections,
     update(time) {
       cloudClock.value = time;
-      if (city && shadowTarget.distanceToSquared(camera.position) > 72 ** 2) {
+      if (sunlight.castShadow && !shadows && shadowTarget.distanceToSquared(camera.position) > 72 ** 2) {
         shadowTarget.set(Math.round(camera.position.x / 64) * 64, camera.position.y - 65, Math.round(camera.position.z / 64) * 64);
         sunlight.target.position.copy(shadowTarget);
         sunlight.position.copy(shadowTarget).addScaledVector(sun, 1150);
@@ -151,11 +156,7 @@ function displayParts(craft) {
 export async function startSimulation({ aircraft, map, options, context, returnToDeck }) {
   const canvas = get('surface');
   const flight = get('flight');
-  const lowQuality = options.quality === 'low';
-  const highQuality = options.quality === 'high';
-  const touchDevice = window.matchMedia('(pointer: coarse)').matches || navigator.maxTouchPoints > 1 && /iPad|Macintosh/.test(navigator.userAgent);
-  const tablet = options.quality === 'tablet' || (!highQuality && touchDevice);
-  const mobileRender = tablet || lowQuality;
+  const graphics = getGraphics(options.quality, options.graphics, isTouchDisplay());
   const renderer = new T.WebGPURenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
   try {
     await renderer.init();
@@ -163,17 +164,17 @@ export async function startSimulation({ aircraft, map, options, context, returnT
     renderer.dispose();
     throw error;
   }
-  canvas.dataset.graphicsBackend = renderer.backend.isWebGPUBackend ? 'WebGPU' : 'WebGL 2 compatibility';
+  const msaa = availableMSAA(renderer, graphics.msaa);
   renderer.setClearColor(0x7c90a6);
   renderer.outputColorSpace = T.SRGBColorSpace;
   renderer.toneMapping = T.ACESFilmicToneMapping;
   renderer.toneMappingExposure = options.sun === 'dusk' ? .91 : .84;
-  renderer.shadowMap.enabled = !mobileRender;
+  renderer.shadowMap.enabled = graphics.shadows >= 0;
   renderer.shadowMap.type = T.PCFShadowMap;
-  const camera = new T.PerspectiveCamera(59, 1, .28, lowQuality ? 15500 : 42500);
+  const camera = new T.PerspectiveCamera(59, 1, .28, [15500, 27000, 42500, 60000][graphics.distance]);
   let post;
   const audio = new FlightAudio(context, aircraft);
-  const maxSteps = tablet ? 5 : 6;
+  const maxSteps = graphics.profile === 'tablet' ? 5 : 6;
   const entryForward = new T.Vector3();
   const contactVelocity = new T.Vector3();
   const otherVelocity = new T.Vector3();
@@ -215,11 +216,12 @@ export async function startSimulation({ aircraft, map, options, context, returnT
   function resize() {
     const width = Math.max(1, flight.clientWidth || window.innerWidth);
     const height = Math.max(1, flight.clientHeight || window.innerHeight);
-    const budget = tablet ? 880000 : highQuality ? 3700000 : 2700000;
-    const native = Math.min(window.devicePixelRatio || 1, Math.sqrt(budget / (width * height)));
-    const pixelRatio = Math.max(.48, Math.min(lowQuality ? .67 : tablet ? 1 : highQuality ? 2 : 1.6, native * resolutionScale));
+    const { scale, ceiling, pixels } = graphics.resolutionConfig;
+    const native = (window.devicePixelRatio || 1) * scale;
+    const pixelRatio = Math.min(native, ceiling, Math.sqrt(pixels / (width * height))) * resolutionScale;
     renderer.setPixelRatio(pixelRatio);
     renderer.setSize(width, height, false);
+    post?.setSize(canvas.width, canvas.height);
     camera.aspect = width / height;
     camera.updateProjectionMatrix();
     if (sortie?.light.shadows?.camera) sortie.light.shadows.updateFrustums();
@@ -257,14 +259,15 @@ export async function startSimulation({ aircraft, map, options, context, returnT
       const next = { scene };
       try {
         next.physics = await createPhysics();
-        next.light = lighting(scene, camera, renderer, options.sun, map.id, mobileRender, highQuality);
+        next.light = lighting(scene, camera, renderer, options.sun, map.id, graphics);
         const prepareMaterial = () => {};
-        next.effects = new FlightParticles(scene, audio, majorImpact, mobileRender);
+        next.effects = new FlightParticles(scene, audio, majorImpact, graphics.economy);
         const kit = await loadSceneryKit(prepareMaterial);
         next.environment = new Environment({ map: map.id, scene, physics: next.physics,
-          prepareMaterial, effects: next.effects, sun: next.light.sun, lowQuality: mobileRender, highQuality, kit });
+          prepareMaterial, effects: next.effects, sun: next.light.sun, lowQuality: graphics.economy,
+          terrainQuality: graphics.terrain, waterQuality: graphics.water, kit });
         next.craft = await loadAircraft({ scene, physics: next.physics, spec: aircraft, spawn: spawnFor(map.id),
-          prepareMaterial, effects: next.effects, lowQuality: mobileRender, onEvent: (event) => report.record(event) });
+          prepareMaterial, effects: next.effects, lowQuality: graphics.economy, onEvent: (event) => report.record(event) });
         next.aero = new Aerodynamics(next.craft, options.weather === 'gusty', map.id);
         next.failures = new FlightFailures(next.craft, options.failures, updateFailures);
       } catch (error) {
@@ -282,7 +285,8 @@ export async function startSimulation({ aircraft, map, options, context, returnT
       updateFailures();
       displayParts(sortie.craft);
       post?.dispose();
-      post = mobileRender ? null : flightPost(renderer, scene, camera, highQuality);
+      post = flightPost(renderer, scene, camera, graphics, msaa);
+      post?.setSize(canvas.width, canvas.height);
       t = hudTimer = accumulated = shake = automatic = 0;
       visualElapsed = 0;
       stats = { since: 0, frames: 0, submitted: 0, blocked: 0, physics: 0, visual: 0, gpu: 0, steps: 0 };
@@ -634,7 +638,7 @@ export async function startSimulation({ aircraft, map, options, context, returnT
         renderPending.then(complete, complete);
       }
     }
-    if (tablet && !lowQuality && dt > 0 && !document.hidden) {
+    if (graphics.adaptive && dt > 0 && !document.hidden) {
       framePressure += ((blocked || dt > .022 ? 1 : 0) - framePressure) * .045;
       if (now - lastResize > 2000 && framePressure > .48 && resolutionScale > .66) {
         lastResize = now;
@@ -651,7 +655,7 @@ export async function startSimulation({ aircraft, map, options, context, returnT
       stats.frames++;
       if (blocked) stats.blocked++;
       if (now - stats.since >= 1600) {
-        canvas.dataset.performance = JSON.stringify({ profile: highQuality ? 'high' : mobileRender ? 'tablet-or-low' : 'standard',
+        canvas.dataset.performance = JSON.stringify({ profile: graphics.profile, msaa,
           pixels: canvas.width * canvas.height, fps: Math.round(stats.submitted * 1000 / (now - stats.since)),
           physicsMs: +(stats.physics / Math.max(1, stats.steps)).toFixed(2),
           renderCpuMs: +(stats.visual / Math.max(1, stats.submitted)).toFixed(2),
@@ -704,6 +708,9 @@ export async function startSimulation({ aircraft, map, options, context, returnT
     }
     resize();
     await buildSortie();
+    canvas.dataset.graphicsBackend = renderer.backend.isWebGPUBackend ? 'WebGPU' : 'WebGL 2 compatibility';
+    canvas.dataset.msaa = String(msaa);
+    canvas.dataset.requestedMsaa = String(graphics.msaa);
     frame = requestAnimationFrame(loop);
     return { dispose };
   } catch (error) {

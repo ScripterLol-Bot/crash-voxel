@@ -4,12 +4,15 @@ import { cameraPosition, color, float, mix, normalWorld, pass, positionGeometry,
   smoothstep, texture, uniform, uv, vec2, vec3, vec4 } from 'three/tsl';
 
 // Triplanar projection keeps cliff textures from stretching along the terrain grid.
-export function terrainColor(map) {
+export function terrainColor(map, quality) {
   const surface = positionWorld.div(152);
+  const ground = texture(map, surface.xz);
+  if (quality === 1) return ground;
   const slopes = normalWorld.abs().pow(5);
   const sum = slopes.x.add(slopes.y, slopes.z).max(.001);
-  return texture(map, surface.zy).mul(slopes.x).add(texture(map, surface.xz).mul(slopes.y),
+  const triplanar = texture(map, surface.zy).mul(slopes.x).add(ground.mul(slopes.y),
     texture(map, surface.xy).mul(slopes.z)).div(sum);
+  return quality === 3 ? triplanar.mul(noise(surface.xz.mul(7.4)).mul(.25).add(.83)) : triplanar;
 }
 
 function hash(point) {
@@ -75,24 +78,55 @@ export function waterMaterial(clock, sun, tint, haze, lowQuality, highQuality = 
   return material;
 }
 
-export function flightPost(renderer, scene, camera, highQuality = false) {
+export function flightPost(renderer, scene, camera, graphics, msaa) {
+  const { bloom: bloomQuality, grading, blur, motionBlur } = graphics;
+  if (!msaa && bloomQuality < 0 && grading < 0 && !blur && !motionBlur) return null;
   const process = new PostProcessing(renderer);
-  const input = pass(scene, camera);
-  const color = input.getTextureNode('output');
-  const lights = bloom(color, highQuality ? .40 : .31, highQuality ? .36 : .27, highQuality ? 1.2 : 1.35);
+  const input = pass(scene, camera, { samples: msaa });
+  const sceneColor = input.getTextureNode('output');
+  const lights = bloomQuality < 0 ? null : bloom(sceneColor, [.12, .23, .31, .40][bloomQuality],
+    [.18, .23, .27, .36][bloomQuality], [1.7, 1.5, 1.35, 1.2][bloomQuality]);
   const drift = uniform(new Vector2());
+  const pixel = uniform(new Vector2(1, 1));
   const coords = uv();
-  const motion = color.sample(coords).rgb.mul(.58).add(color.sample(coords.sub(drift.mul(.45))).rgb.mul(.25),
-    color.sample(coords.sub(drift)).rgb.mul(.17));
-  const vignette = float(1).sub(smoothstep(.18, .72, coords.sub(.5).mul(vec2(1, .91)).length()).mul(.19));
-  let image = motion.add(lights.rgb);
-  if (highQuality) {
+  const source = sceneColor.sample(coords).rgb;
+  let image = source;
+  if (blur) {
+    const radius = 1 + Math.log2(blur);
+    let sum = vec3(0);
+    const pairs = blur / 2;
+    for (let i = 0; i < pairs; i++) {
+      const angle = i * Math.PI * (3 - Math.sqrt(5));
+      const spread = radius * Math.sqrt((i + .5) / pairs);
+      const offset = vec2(Math.cos(angle) * spread, Math.sin(angle) * spread).mul(pixel);
+      sum = sum.add(sceneColor.sample(coords.add(offset)).rgb, sceneColor.sample(coords.sub(offset)).rgb);
+    }
+    image = sum.div(blur);
+  }
+  if (motionBlur) {
+    let trail = source.mul(motionBlur);
+    for (let i = 1; i < motionBlur; i++) {
+      const offset = drift.mul(i / (motionBlur - 1));
+      trail = trail.add(sceneColor.sample(coords.sub(offset)).rgb.mul(motionBlur - i));
+    }
+    image = mix(image, trail.div(motionBlur * (motionBlur + 1) / 2), blur ? .55 : 1);
+  }
+  if (lights) image = image.add(lights.rgb);
+  if (grading >= 0) {
     const luminance = image.dot(vec3(.2126, .7152, .0722));
     const shadows = float(1).sub(smoothstep(.035, .38, luminance));
     const highlights = smoothstep(.45, 1.25, luminance);
-    const grade = vec3(1).add(vec3(-.065, .015, .1).mul(shadows), vec3(.10, .015, -.09).mul(highlights));
-    image = mix(vec3(luminance), image, 1.08).mul(grade).max(0);
+    const strength = [.35, .62, 1, 1.32][grading];
+    const grade = vec3(1).add(vec3(-.065, .015, .1).mul(shadows, strength),
+      vec3(.10, .015, -.09).mul(highlights, strength));
+    const vignette = float(1).sub(smoothstep(.18, .72, coords.sub(.5).mul(vec2(1, .91)).length())
+      .mul([.07, .12, .19, .24][grading]));
+    image = mix(vec3(luminance), image, 1 + .08 * strength).mul(grade, vignette).max(0);
   }
-  process.outputNode = vec4(image.mul(vignette), 1);
-  return { process, drift, dispose() { process.dispose(); input.dispose(); lights.dispose(); } };
+  process.outputNode = vec4(image, 1);
+  return {
+    process, drift,
+    setSize(width, height) { pixel.value.set(1 / Math.max(1, width), 1 / Math.max(1, height)); },
+    dispose() { process.dispose(); input.dispose(); lights?.dispose(); },
+  };
 }

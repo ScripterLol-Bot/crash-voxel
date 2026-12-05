@@ -107,6 +107,13 @@ h1,h2,h3,p{margin:0}
 .settings-dialog>label{display:flex;min-height:45px;align-items:center;justify-content:space-between;gap:10px;border-bottom:1px solid var(--line)}
 .quality-description{margin:8px 0;color:#bdc7d5;font-size:13px}
 .settings-dialog select,.settings-dialog label>button{background:#232c3a;border:1px solid #3b4654;border-radius:4px;padding:4px 8px}
+.graphics-dialog{max-width:680px;max-height:calc(100dvh - 34px)}
+.graphics-options{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:20px}
+.graphics-options label{display:flex;flex-direction:column;justify-content:flex-end;gap:6px;padding:8px 0;border-bottom:1px solid var(--line);font-size:14px}
+.graphics-options select{min-height:38px;width:100%}
+.graphics-actions{display:flex;justify-content:space-between;gap:10px;margin-top:14px}
+#open-graphics{margin-bottom:7px}
+@media(max-width:480px){.graphics-options{grid-template-columns:1fr}.graphics-dialog h2{font-size:30px}}
 input[type="checkbox"],input[type="range"]{accent-color:var(--orange)}
 #tilt-status{color:#a8b2c1;font-size:13px;margin-top:6px}
 .flight{position:fixed;inset:0;overflow:hidden;background:#101722;color:#f0f5f8;user-select:none;touch-action:none}

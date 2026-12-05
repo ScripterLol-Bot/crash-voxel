@@ -152,8 +152,9 @@ export const spawnFor = (map) => ({
 })[map].clone();
 
 export class Environment {
-  constructor({ map, scene, physics, prepareMaterial, effects, sun, kit, lowQuality = false, highQuality = false }) {
-    Object.assign(this, { map, scene, physics, prepareMaterial, effects, sun, lowQuality, highQuality, kit });
+  constructor({ map, scene, physics, prepareMaterial, effects, sun, kit, lowQuality = false,
+    terrainQuality = lowQuality ? 0 : 2, waterQuality = lowQuality ? 0 : 2 }) {
+    Object.assign(this, { map, scene, physics, prepareMaterial, effects, sun, lowQuality, terrainQuality, waterQuality, kit });
     this.time = 0;
     this.sections = [];
     this.fragments = [];
@@ -232,9 +233,9 @@ export class Environment {
     terrain.setIndex(new BufferAttribute(renderTriangles ?? triangles, 1));
     terrain.computeVertexNormals();
     const material = new MeshStandardNodeMaterial({ vertexColors: true, roughness: .96,
-      ...(this.lowQuality ? {} : terrainMaps()) });
+      ...(this.terrainQuality === 0 ? {} : terrainMaps()) });
     this.prepareMaterial(material);
-    if (material.map) material.colorNode = terrainColor(material.map);
+    if (material.map) material.colorNode = terrainColor(material.map, this.terrainQuality);
     this.crater.mask(material, true);
     material.bumpScale = this.map === 'alpine' ? .12 : .32;
     const side = 48, position = new Vector3();
@@ -261,7 +262,7 @@ export class Environment {
       const ground = new Mesh(tile, material);
       ground.name = 'Terrain cell';
       ground.receiveShadow = true;
-      ground.castShadow = !this.lowQuality && this.map === 'alpine';
+      ground.castShadow = this.map === 'alpine';
       this.scene.add(ground);
     }
     this.physics.addFixed(RAPIER.ColliderDesc.trimesh(vertices, triangles), [0, 0, 0], { type: 'terrain' });
@@ -269,13 +270,13 @@ export class Environment {
   }
 
   makeWater() {
-    const segments = this.lowQuality ? 36 : 185;
+    const segments = [36, 92, 185, 240][this.waterQuality];
     const geometry = new PlaneGeometry(2 * HALF, 2 * HALF, segments, segments);
     geometry.rotateX(-Math.PI * .5);
     this.waterClock = uniform(0);
     const material = waterMaterial(this.waterClock, this.sun,
       new Color(this.map === 'city' ? '#2f5466' : '#2f7186'),
-      this.scene.fog?.color.clone() ?? new Color('#b7c8cf'), this.lowQuality, this.highQuality);
+      this.scene.fog?.color.clone() ?? new Color('#b7c8cf'), this.waterQuality === 0, this.waterQuality === 3);
     this.crater.mask(material, 'water');
     const water = new Mesh(geometry, material);
     water.position.y = SEA;

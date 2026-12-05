@@ -1,3 +1,5 @@
+import { cleanGraphics, getGraphics, graphicsControls, isTouchDisplay, qualityLevels } from './graphicsSettings.js';
+
 const get = (id) => document.getElementById(id);
 const icon = (name) => '<svg aria-hidden="true"><use href="#i-' + name + '"></use></svg>';
 const maps = [
@@ -7,12 +9,14 @@ const maps = [
   { id: 'basin', name: 'Cinder Basin', description: 'Desert mesas and a test airstrip', icon: 'runway' },
   { id: 'jaya', name: 'Jaya Heights', description: 'Tropical city and Crescent Spire', icon: 'city' },
 ];
-const preferences = { aircraft: 'atlas', map: 'coast', weather: 'clear', sun: 'golden', quality: 'standard', failures: 'free', autoCamera: true, sound: true };
+const preferences = { aircraft: 'atlas', map: 'coast', weather: 'clear', sun: 'golden', quality: 'standard',
+  graphics: {}, failures: 'free', autoCamera: true, sound: true };
 try {
   const saved = JSON.parse(localStorage.getItem('faultline-flight') || '{}');
   for (const key of Object.keys(preferences)) {
     if (typeof saved[key] === typeof preferences[key]) preferences[key] = saved[key];
   }
+  preferences.graphics = cleanGraphics(preferences.graphics);
 } catch {
   // Flight setup is usable even when private browsing blocks storage.
 }
@@ -26,24 +30,77 @@ const message = (text) => {
 let roster = [];
 let simulation;
 let tiltEnabled = false;
+const graphicsResult = get('graphics-result');
 
 for (const [key, id] of [['weather', 'weather'], ['sun', 'sun'], ['quality', 'quality'], ['failures', 'failure-mode'], ['autoCamera', 'auto-camera'], ['sound', 'sound']]) {
   const control = get(id);
   const property = control.type === 'checkbox' ? 'checked' : 'value';
   control[property] = preferences[key];
+  if (key === 'quality' && !control.value) control.value = preferences.quality = 'standard';
   control.addEventListener('change', () => {
     preferences[key] = control[property];
+    if (key === 'quality') syncGraphicsOptions();
     updateFlightPlan();
     save();
   });
 }
+
+const graphicsOptions = new Map();
+for (const { key, label, options = qualityLevels } of graphicsControls) {
+  const row = document.createElement('label');
+  const select = document.createElement('select');
+  const inherited = new Option('Use preset', 'preset');
+  select.append(inherited, ...options.map((name, level) => new Option(name, level)));
+  row.append(document.createTextNode(label), select);
+  get('graphics-options').append(row);
+  graphicsOptions.set(key, { select, inherited, options });
+  select.addEventListener('change', () => {
+    if (select.value === 'preset') delete preferences.graphics[key];
+    else preferences.graphics[key] = Number(select.value);
+    syncGraphicsOptions();
+    updateFlightPlan();
+    save();
+  });
+}
+
+function syncGraphicsOptions() {
+  const preset = getGraphics(preferences.quality, undefined, isTouchDisplay());
+  for (const [key, { select, inherited, options }] of graphicsOptions) {
+    const name = key === 'msaa' || key === 'blur' || key === 'motionBlur'
+      ? sampleLabel(preset[key]) : options[preset[key]] ?? 'Off';
+    inherited.textContent = 'Use preset (' + name + ')';
+    select.value = preferences.graphics[key] ?? 'preset';
+  }
+  const { msaa, requestedMsaa, graphicsBackend } = get('surface').dataset;
+  graphicsResult.hidden = requestedMsaa === undefined;
+  if (requestedMsaa !== undefined) {
+    graphicsResult.textContent = 'Last flight used ' + sampleLabel(Number(msaa)) + ' MSAA on ' + graphicsBackend
+      + (msaa === requestedMsaa ? '.' : ' with ' + sampleLabel(Number(requestedMsaa)) + ' requested.');
+  }
+}
+
+function sampleLabel(samples) {
+  return samples ? samples + 'x' : 'Off';
+}
+
+get('open-graphics').addEventListener('click', () => {
+  syncGraphicsOptions();
+  get('graphics-dialog').showModal();
+});
+get('reset-graphics').addEventListener('click', () => {
+  preferences.graphics = {};
+  syncGraphicsOptions();
+  updateFlightPlan();
+  save();
+});
 
 function updateFlightPlan() {
   const map = maps.find((item) => item.id === preferences.map);
   const plane = roster.find((item) => item.id === preferences.aircraft);
   get('hero-location').textContent = map?.name ?? '';
   get('plan-weather').textContent = get('weather').selectedOptions[0]?.text ?? '';
-  get('plan-quality').textContent = get('quality').selectedOptions[0]?.text ?? '';
+  get('plan-quality').textContent = (get('quality').selectedOptions[0]?.text ?? '')
+    + (Object.keys(preferences.graphics).length ? ' · Custom' : '');
   get('plan-failures').textContent = get('failure-mode').selectedOptions[0]?.text ?? '';
   if (!plane) return;
   get('plan-image').src = './assets/' + plane.id + '.png';
