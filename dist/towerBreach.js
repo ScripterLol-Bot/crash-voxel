@@ -26,7 +26,7 @@ export class TowerBreach {
     this.damage = damage;
     this.probes = [];
     this.center = new Vector3();
-    this.reach = new Vector3();
+    this.reach = new Box3();
     this.swept = new Map();
     this.nextVicinityCheck = 0;
     this.nearTower = false;
@@ -36,10 +36,6 @@ export class TowerBreach {
     this.rotation = new Quaternion();
     this.displacement = new Vector3();
     this.sweepBounds = new Box3();
-    this.isTower = (collider) => {
-      const object = world.physics.objects.get(collider.handle);
-      return Boolean(object?.section?.breachable && !object.cell?.released);
-    };
   }
 
   register(section) {
@@ -97,12 +93,8 @@ export class TowerBreach {
     this.center.copy(root.translation());
     if (time >= this.nextVicinityCheck) {
       this.nextVicinityCheck = time + .045;
-      this.nearTower = false;
-      this.reach.setScalar(radius + vec(root.linvel()).length() * .055);
-      physics.world.collidersWithAabbIntersectingAabb(this.center, this.reach, (collider) => {
-        this.nearTower = this.isTower(collider);
-        return !this.nearTower;
-      });
+      this.reach.set(this.center, this.center).expandByScalar(radius + this.displacement.copy(root.linvel()).length() * .055);
+      this.nearTower = this.mayReachTower(this.reach);
     }
     if (!this.nearTower) return;
     this.probes.length = 0;

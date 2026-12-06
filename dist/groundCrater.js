@@ -17,6 +17,36 @@ export class GroundCrater {
   mask(material, terrain = false) {
     if (this.surfaces.has(material)) return;
     this.surfaces.add(material);
+    if (this.world.directGL) {
+      if (material.isShaderMaterial) return;
+      const compile = material.onBeforeCompile;
+      const key = material.customProgramCacheKey();
+      material.customProgramCacheKey = () => key + ':crater:' + terrain;
+      material.onBeforeCompile = (shader, renderer) => {
+        compile.call(material, shader, renderer);
+        shader.uniforms.craterCut = this.cut;
+        shader.uniforms.craterHeading = this.direction;
+        shader.vertexShader = 'varying vec3 craterPoint;\n' + shader.vertexShader.replace('#include <project_vertex>', `
+          #include <project_vertex>
+          vec4 pCrater = vec4(transformed, 1.);
+          #ifdef USE_INSTANCING
+            pCrater = instanceMatrix * pCrater;
+          #endif
+          craterPoint = (modelMatrix * pCrater).xyz;
+        `);
+        shader.fragmentShader = 'varying vec3 craterPoint;\nuniform vec4 craterCut, craterHeading;\n' +
+          shader.fragmentShader.replace('#include <clipping_planes_fragment>', `
+            #include <clipping_planes_fragment>
+            if (craterCut.z > 0. ${terrain ? '' : '&& abs(craterPoint.y - craterCut.w) < 2.4'}) {
+              vec2 delta = (craterPoint.xz - craterCut.xy) / craterCut.z;
+              vec2 axis = craterHeading.xy;
+              vec2 local = vec2(dot(delta, axis) / craterHeading.z, dot(delta, vec2(-axis.y, axis.x)));
+              if (dot(local, local) < 1.) discard;
+            }
+          `);
+      };
+      return;
+    }
     const distance = positionWorld.xz.sub(this.cut.xy).div(this.cut.z.max(.001));
     const axis = this.direction.xy;
     const local = vec2(distance.dot(axis).div(this.direction.z), distance.dot(vec2(axis.y.negate(), axis.x)));

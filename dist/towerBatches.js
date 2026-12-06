@@ -1,11 +1,13 @@
-import { BoxGeometry, DynamicDrawUsage, InstancedBufferAttribute, InstancedMesh, Matrix4, MeshStandardNodeMaterial } from 'three';
+import { BoxGeometry, DynamicDrawUsage, InstancedBufferAttribute, InstancedMesh, Matrix4 } from 'three';
 import { attribute, normalLocal, texture, uniform, uv, varying, vec2, vec3, vec4 } from 'three/tsl';
+import { tabletFacade } from './tabletShaders.js';
 
 const BIN_SIZE = 570;
 
 export class TowerBatches {
-  constructor(scene) {
-    this.scene = scene;
+  constructor(world) {
+    this.world = world;
+    this.scene = world.scene;
     this.floors = new Map();
     this.geometry = new BoxGeometry(1, 1, 1);
     this.geometry.clearGroups();
@@ -29,8 +31,9 @@ export class TowerBatches {
     const extents = new InstancedBufferAttribute(new Float32Array(sections.length * 3), 3).setUsage(DynamicDrawUsage);
     geometry.setAttribute('floorExtent', extents);
     if (!this.facade) {
-      this.facade = new MeshStandardNodeMaterial({ map: material.map, roughness: material.roughness, metalness: material.metalness });
-      repeatInstancedFacade(this.facade, material);
+      this.facade = this.world.standardMaterial({ map: material.map, roughness: material.roughness, metalness: material.metalness });
+      if (this.world.directGL) tabletFacade(this.facade);
+      else repeatInstancedFacade(this.facade, material);
     }
     const mesh = new InstancedMesh(geometry, this.facade, sections.length);
     mesh.name = 'Tower façades';

@@ -1,6 +1,6 @@
 import {
   BufferAttribute, BufferGeometry, CanvasTexture, CatmullRomCurve3, CylinderGeometry,
-  Mesh, MeshStandardNodeMaterial, PlaneGeometry, SRGBColorSpace, Vector3,
+  Mesh, PlaneGeometry, SRGBColorSpace, Vector3,
 } from 'three';
 import { partitionSurface } from './terrainSurface.js';
 import { FIELD_LEVEL } from './terrainData.js';
@@ -132,7 +132,7 @@ function airportPavement(env, seed, links, markings, labels) {
   const texture = new CanvasTexture(atlas);
   texture.colorSpace = SRGBColorSpace;
   texture.anisotropy = env.lowQuality ? 2 : 8;
-  const material = new MeshStandardNodeMaterial({ map: texture, alphaTest: .38, roughness: .87,
+  const material = env.standardMaterial({ map: texture, alphaTest: .38, roughness: .87,
     polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2 });
   env.prepareMaterial(material);
   env.crater.mask(material);

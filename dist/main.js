@@ -7,7 +7,7 @@ const maps = [
   { id: 'coast', name: 'Harbor Point', description: 'Airport and cargo port', icon: 'runway', position: '50%' },
   { id: 'alpine', name: 'Coldfall Range', description: 'Snowfields and ravines', icon: 'mountain', position: '100%' },
   { id: 'basin', name: 'Cinder Basin', description: 'Desert mesas and a test airstrip', icon: 'runway' },
-  { id: 'jaya', name: 'Jaya Heights', description: 'Tropical city and Crescent Spire', icon: 'city' },
+  { id: 'jaya', name: 'Jaya Heights', description: 'Tropical city and twin towers', icon: 'city' },
 ];
 const preferences = { aircraft: 'atlas', map: 'coast', weather: 'clear', sun: 'golden', quality: 'standard',
   graphics: {}, failures: 'free', autoCamera: true, sound: true };

@@ -1,4 +1,4 @@
-"""Author the static prop library and the tropical map's original landmark."""
+"""Author the static prop library and the Jaya Heights map card."""
 import math
 from pathlib import Path
 
@@ -121,24 +121,44 @@ def streetfront(stone, glass, dark, canopy):
     return group
 
 
-def crescent(steel, glazing, ivory, warm):
-    group = asset("Crescent")
-    shape("Plinth", group, ivory, "ring", (0,0,7.5), (114,105,15), vertices=12)
-    tiers = [(46, 69, 57, 62, 0), (106, 67, 51, 64, 1), (166, 62, 46, 59, 3),
-             (219, 52, 40, 52, 5), (261, 43, 34, 34, 7), (289, 34, 28, 24, 9)]
-    for level, (height, w, d, size, shift) in enumerate(tiers):
-        pose = (0, 0, .13 + level * .13)
-        shape("Glazed tier", group, glazing, "ring", (shift,0,height), (w,d,size), pose, 12)
-        for band in range(3):
-            band_y = height + (band - 1) * size / 3
-            shape("Service floor trim", group, steel, "ring", (shift,0,band_y), (w*1.024,d*1.026,.89), pose, 12)
-        for n in range(12):
-            angle = pose[2] + n * math.tau / 12
-            shape("Vertical mullion", group, ivory, "box", (shift + math.cos(angle)*w*.49, math.sin(angle)*d*.49, height),
-                  (.48,.59,size), (0,0,angle))
-    shape("Sky deck", group, warm, "ring", (8,0,301), (47,38,8), (0,0,.92), 16)
-    shape("Crown blade west", group, ivory, "cone", (2,0,319), (14,13,34), (0,-.29,0), 8)
-    shape("Crown blade east", group, steel, "cone", (18,0,310), (13,13,21), (0,.29,0), 8)
+def twin_towers(steel, glazing, stone):
+    group = asset("Twin Towers")
+    shape("Podium", group, stone, "box", (0, 0, 4.5), (180, 102, 9))
+    heights = (9, 30, 59, 87, 114, 141, 166, 190, 220, 250, 279, 306, 329, 348, 366, 381, 394, 412, 436, 452)
+    radii = (24, 24, 24, 24, 24, 24, 23, 23, 23, 22, 21, 19.5, 18, 16, 13.5, 11, 7.8, 2.4, 1.75, .22)
+    sides = 32
+    for offset in (-48, 48):
+        vertices, faces, bands = [], [], []
+        for level, (base, top) in enumerate(zip(heights, heights[1:])):
+            count = max(2, round((top - base) / 4.1))
+            for floor in range(count):
+                height = base + (top - base) * floor / count
+                radius = radii[level] + (radii[level + 1] - radii[level]) * floor / count
+                bands.extend(((height, radius), (height + .88, radius)))
+        bands.append((heights[-1], radii[-1]))
+        for height, radius in bands:
+            for rib in range(sides):
+                angle = rib * math.tau / sides
+                r = radius * (1, .89, .84, .89)[rib % 4]
+                vertices.append((offset + r * math.cos(angle), r * math.sin(angle), height))
+        for row in range(len(bands) - 1):
+            for rib in range(sides):
+                a = row * sides + rib
+                b = row * sides + (rib + 1) % sides
+                faces.append((a, b, b + sides, a + sides))
+        mesh = bpy.data.meshes.new("Ribbed tower facade")
+        mesh.from_pydata(vertices, [], faces)
+        mesh.materials.append(steel)
+        mesh.materials.append(glazing)
+        for face in mesh.polygons:
+            row = face.index // sides
+            face.material_index = int(row % 2 != 0 and bands[row][0] < 393 and face.index % 4 != 0)
+        tower = bpy.data.objects.new("Tower", mesh)
+        tower.parent = group
+        bpy.context.collection.objects.link(tower)
+    for height in (167, 171.5):
+        shape("Skybridge deck", group, steel, "box", (0, 0, height), (59, 10.6, 1.2))
+        shape("Skybridge glazing", group, glazing, "box", (0, 0, height + 2), (58, 9.8, 3))
     return group
 
 
@@ -152,8 +172,6 @@ leaf = paint("Palm green", (.041,.16,.068), 0, .8)
 lime = paint("Fresh fronds", (.14,.26,.08))
 rubber = paint("Tire", (.025,.028,.027), 0, .92)
 paintwork = paint("Service paint", (.63,.32,.106), .22, .39)
-warm = paint("Brass fins", (.52,.31,.15), .42, .38)
-landmark = crescent(silver, glass, stone, warm)
 palms = palm(wood, leaf, lime)
 hall = pavilion(stone, terracotta, glass, silver)
 car = ute(paintwork, glass, rubber)
@@ -162,7 +180,20 @@ shops = streetfront(stone, glass, silver, terracotta)
 bpy.ops.export_scene.gltf(filepath=str(ASSETS / "scenery-kit.glb"), export_format="GLB", export_apply=True,
                          export_lights=False, export_cameras=False)
 
-shape("Garden", landmark, leaf, "box", (0,0,-.9), (310,310,1.8))
+landmark = twin_towers(silver, glass, stone)
+shape("City ground", landmark, leaf, "box", (0, 55, -.9), (680, 490, 1.8))
+shape("Garden plaza", landmark, stone, "box", (0, 0, .12), (278, 190, .24))
+for x, y, width, depth, height in ((-244, 32, 56, 52, 81), (-181, 119, 63, 55, 125),
+                                    (-89, 201, 72, 58, 96), (51, 218, 64, 57, 112),
+                                    (135, 170, 53, 53, 151), (225, 71, 66, 58, 108),
+                                    (277, -23, 65, 48, 60)):
+    shape("Street block", landmark, stone, "box", (x, y, 4), (width + 9, depth + 9, 8))
+    for level in range(1, 5):
+        fraction = 1 - level * .045
+        scale = (width * fraction, depth * fraction, height / 4)
+        shape("Glass setback", landmark, glass, "box", (x, y, (level - .5) * height / 4), scale)
+        shape("Roof trim", landmark, silver, "box", (x, y, level * height / 4),
+              (scale[0] + .75, scale[1] + .75, 1.4))
 for index in range(16):
     angle = index * math.tau / 16
     for child in tuple(palms.children):
@@ -186,10 +217,10 @@ scene.world = bpy.data.worlds.new("Tropical sky")
 scene.world.color = (.19,.29,.35)
 camera = bpy.data.objects.new("Landmark view", bpy.data.cameras.new("Landmark view"))
 bpy.context.collection.objects.link(camera)
-camera.location = (416,-530,279)
-camera.rotation_euler = (Vector((0,0,159))-camera.location).to_track_quat("-Z","Y").to_euler()
+camera.location = (290, -650, 340)
+camera.rotation_euler = (Vector((0, 0, 215)) - camera.location).to_track_quat("-Z", "Y").to_euler()
 camera.data.type = "ORTHO"
-camera.data.ortho_scale = 640
+camera.data.ortho_scale = 818
 scene.camera = camera
 scene.render.resolution_x = 740
 scene.render.resolution_y = 460

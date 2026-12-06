@@ -1,6 +1,7 @@
 import RAPIER from 'rapier';
 import { Quaternion, Vector3 } from 'three';
 import { GroundCrushContact } from './groundCrushContact.js';
+import { NearbyStructures } from './nearbyStructures.js';
 
 export const STEP = 1 / 120;
 export const GRAVITY = 9.80665;
@@ -43,14 +44,33 @@ class Physics {
     this.queue = new RAPIER.EventQueue(true);
     this.objects = new Map();
     this.groundCrush = new GroundCrushContact(this, RAPIER, STEP, TERRAIN_QUERY, CRATER_QUERY);
+    this.nearby = new NearbyStructures(this);
+  }
+
+  addStructure(position, size, metadata) {
+    const object = { type: 'section', ...metadata, position, size };
+    this.nearby.add(object, position, size);
+    return object;
+  }
+
+  loadStructure(object) {
+    const shape = RAPIER.ColliderDesc.cuboid(...object.size.map((extent) => extent * .5))
+      .setTranslation(...object.position).setFriction(.62);
+    shape.setCollisionGroups(object.tower ? TOWER : WORLD).setRestitution(object.tower ? 0 : .15);
+    if (object.tower) shape.setRestitutionCombineRule(RAPIER.CoefficientCombineRule.Min);
+    object.collider = this.world.createCollider(shape);
+    this.objects.set(object.collider.handle, object);
+  }
+
+  unloadStructure(object) {
+    if (!object.collider) return;
+    this.objects.delete(object.collider.handle);
+    this.world.removeCollider(object.collider, false);
+    object.collider = undefined;
   }
 
   addFixed(shape, position, metadata = {}) {
-    // Only destructible sections need a rigid body that can be promoted to dynamic.
-    const body = metadata.type === 'section'
-      ? this.world.createRigidBody(RAPIER.RigidBodyDesc.fixed().setTranslation(...position))
-      : undefined;
-    if (!body) shape.setTranslation(...position);
+    shape.setTranslation(...position);
     const ground = metadata.type === 'terrain' || metadata.type === 'crater';
     const groups = metadata.type === 'crater' ? CRATER : ground ? TERRAIN : WORLD;
     shape.setCollisionGroups(groups).setFriction(ground ? (metadata.surface ? .23 : .33) : .62)
@@ -59,8 +79,8 @@ class Physics {
       shape.setFrictionCombineRule(RAPIER.CoefficientCombineRule.Min);
       shape.setRestitutionCombineRule(RAPIER.CoefficientCombineRule.Min);
     }
-    const collider = this.world.createCollider(shape, body);
-    const object = { ...metadata, body, collider };
+    const collider = this.world.createCollider(shape);
+    const object = { ...metadata, collider };
     this.objects.set(collider.handle, object);
     return object;
   }
@@ -81,24 +101,19 @@ class Physics {
   }
 
   mobilizeScenery(object, mass, velocity, spin, through = false) {
-    const { body, collider } = object;
-    body.setBodyType(RAPIER.RigidBodyType.Dynamic, true);
-    body.setLinvel(velocity, true);
+    this.remove(object);
+    const body = this.world.createRigidBody(RAPIER.RigidBodyDesc.dynamic().setTranslation(...object.position)
+      .setLinvel(velocity.x, velocity.y, velocity.z).setLinearDamping(.055).setAngularDamping(.29));
     body.setAngvel(spin, true);
-    body.setLinearDamping(.055);
-    body.setAngularDamping(.29);
-    collider.setMass(mass);
-    collider.setFriction(.78);
-    collider.setRestitution(.10);
     // The breach already exchanged momentum with the aircraft, so these loose panels
     // only collide with the world. Other masonry chunks retain their usual contacts.
-    collider.setCollisionGroups(through ? BREACH_DEBRIS : SCENERY_DEBRIS);
-    collider.setActiveEvents(through ? RAPIER.ActiveEvents.NONE : RAPIER.ActiveEvents.CONTACT_FORCE_EVENTS);
-    collider.setContactForceEventThreshold(9600);
-    body.recomputeMassPropertiesFromColliders();
-    object.type = 'fragment';
-    object.mass = mass;
-    object.section = object.cell = undefined;
+    const shape = RAPIER.ColliderDesc.cuboid(...object.size.map((extent) => extent * .47))
+      .setMass(mass).setFriction(.78).setRestitution(.10).setCollisionGroups(through ? BREACH_DEBRIS : SCENERY_DEBRIS);
+    if (!through) shape.setActiveEvents(RAPIER.ActiveEvents.CONTACT_FORCE_EVENTS).setContactForceEventThreshold(9600);
+    const collider = this.world.createCollider(shape, body);
+    const fragment = { type: 'fragment', body, collider, mass };
+    this.objects.set(collider.handle, fragment);
+    return fragment;
   }
 
   weld(parent, child, parentAnchor, childAnchor) {
@@ -143,6 +158,8 @@ class Physics {
   }
 
   setTowerSurface(object) {
+    object.tower = true;
+    if (!object.collider) return;
     object.collider.setCollisionGroups(TOWER);
     object.collider.setRestitution(0);
     object.collider.setRestitutionCombineRule(RAPIER.CoefficientCombineRule.Min);
@@ -176,6 +193,11 @@ class Physics {
   }
 
   remove(object) {
+    if (object.bounds) {
+      this.nearby.remove(object);
+      this.unloadStructure(object);
+      return;
+    }
     this.objects.delete(object.collider.handle);
     if (object.body) this.world.removeRigidBody(object.body);
     else this.world.removeCollider(object.collider, false);

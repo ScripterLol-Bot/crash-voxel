@@ -1,14 +1,14 @@
-import { BoxGeometry, CanvasTexture, Color, MathUtils, Mesh, MeshStandardNodeMaterial, RepeatWrapping, SRGBColorSpace, Quaternion, Vector3 } from 'three';
+import { BoxGeometry, CanvasTexture, Color, MathUtils, Mesh, RepeatWrapping, SRGBColorSpace, Quaternion, Vector3 } from 'three';
 import { ShardPool } from './shards.js';
 import { RAPIER } from './physics.js';
 import { TowerBatches } from './towerBatches.js';
 import { TowerBreach } from './towerBreach.js';
+import { SectionBatches } from './sectionBatches.js';
 
 const { clamp } = MathUtils;
 const vector = (array) => new Vector3(...array);
 const MAX_CHUNKS = 24;
 const identity = new Quaternion();
-const edge = (size) => RAPIER.ColliderDesc.cuboid(...size.map((length) => length / 2));
 
 function faceAt(hit, section) {
   const local = hit.clone().sub(section.mesh.position);
@@ -28,8 +28,9 @@ export class SceneryDamage {
     this.fractures = new Map();
     this.overhangs = [];
     this.materials = new Map();
+    this.boxes = new SectionBatches(world.scene, world.material('#ffffff'));
     if (world.map === 'city' || world.map === 'jaya') {
-      this.towers = new TowerBatches(world.scene);
+      this.towers = new TowerBatches(world);
       this.breach = new TowerBreach(world, this);
     }
     this.shards = new ShardPool(world.scene, world.physics, new BoxGeometry(1, 1, 1), world.material('#ffffff'), 28);
@@ -68,7 +69,7 @@ export class SceneryDamage {
       atlas.colorSpace = SRGBColorSpace;
       atlas.wrapS = atlas.wrapT = RepeatWrapping;
       atlas.anisotropy = this.world.lowQuality ? 1 : 4;
-      const material = new MeshStandardNodeMaterial({ color: new Color(section.color).lerp(new Color('#dce1dd'), .58),
+      const material = this.world.standardMaterial({ color: new Color(section.color).lerp(new Color('#dce1dd'), .58),
         roughness: .31, metalness: .60, map: atlas,
         emissiveMap: this.world.lowQuality ? null : atlas,
         emissive: new Color('#a99b86'), emissiveIntensity: this.world.lowQuality ? .036 : .17 });
@@ -79,9 +80,9 @@ export class SceneryDamage {
     this.clad(section.mesh, section.facadeMaterial, section.color);
     if (section.breachable) {
       this.world.physics.setTowerSurface(section.physics);
-      this.towers.addFloor(section);
       this.breach.register(section);
     }
+    this.towers?.addFloor(section);
   }
 
   clad(mesh, facade, color) {
@@ -103,9 +104,11 @@ export class SceneryDamage {
 
   chip(section, hit, incoming, small) {
     const world = this.world;
-    if (world.time - (section.chipAt ?? -10) < .12 || (section.nicks ?? 0) >= 9 || (!section.mesh.visible && !section.instance)) return;
-    if (section.instance) {
-      this.towers.remove(section);
+    if (world.time - (section.chipAt ?? -10) < .12 || (section.nicks ?? 0) >= 9
+        || (!section.mesh.visible && !section.instance && !section.boxInstance && !section.propInstances)) return;
+    if (section.instance || section.boxInstance) {
+      if (section.instance) this.towers.remove(section);
+      else this.boxes.remove(section);
       section.mesh.visible = true;
       world.scene.add(section.mesh);
     }
@@ -116,9 +119,11 @@ export class SceneryDamage {
     const size = [width, width * .82, width * 1.13];
     size[face.axis] = .07;
     const color = section.section?.color ?? section.color;
-    const scar = new Mesh(new BoxGeometry(...size), world.material('#272e32'));
-    scar.position.copy(face.point);
-    section.mesh.add(scar);
+    if (!section.propInstances) {
+      const scar = new Mesh(new BoxGeometry(...size), world.material('#272e32'));
+      scar.position.copy(face.point);
+      section.mesh.add(scar);
+    }
     const origin = section.mesh.position.clone().add(face.point).addScaledVector(face.normal, .5);
     const count = Math.min(small ? 2 : 4, this.shards.free.length);
     for (let i = 0; i < count; i++) {
@@ -134,6 +139,9 @@ export class SceneryDamage {
 
   tile(section) {
     const world = this.world;
+    this.boxes.remove(section);
+    this.towers?.remove(section);
+    for (const instance of section.propInstances ?? []) world.tiles.remove(instance);
     const center = section.mesh.position;
     const cuts = section.breachable
       ? [4, section.size[1] >= 24 ? 3 : 2, 4]
@@ -162,14 +170,13 @@ export class SceneryDamage {
           mesh.castShadow = mesh.receiveShadow = true;
           if (!section.breachable) world.scene.add(mesh);
           const cell = { mesh, size, section, core: (i === 1 || i === 2) && (k === 1 || k === 2) };
-          cell.physics = world.physics.addFixed(edge(size), coordinates, { type: 'section', section, cell });
+          cell.physics = world.physics.addStructure(coordinates, size, { section, cell });
           if (section.breachable) world.physics.setTowerSurface(cell.physics);
           section.cells.push(cell);
         }
       }
     }
     if (section.breachable) {
-      this.towers.remove(section);
       this.towers.add(section.cells, section.facadeMaterial);
     }
     world.physics.remove(section.physics);
@@ -185,7 +192,8 @@ export class SceneryDamage {
     const severity = impulse / scale;
     const position = hit ?? (cell?.mesh ?? section.mesh).position;
     if (severity < (small ? .02 : .10)) return;
-    if ((small || severity < .83 || (section.breachable && source.part)) && !cell?.queued) {
+    const useBreachOnly = section.breachable && source.part && (world.map !== 'jaya' || severity < 1.3);
+    if ((small || severity < .83 || useBreachOnly) && !cell?.queued) {
       this.chip(cell ?? section, position, incoming, small);
       return;
     }
@@ -275,10 +283,9 @@ export class SceneryDamage {
     piece.mesh.matrixAutoUpdate = true;
     const p = piece.mesh.position;
     const spin = new Vector3(.7 + p.z % .8, .23 + p.y % .79, -.30 + p.x % .8);
-    object.collider.setHalfExtents(this.shardSize.set(...piece.size).multiplyScalar(.47));
-    world.physics.mobilizeScenery(object, piece.size[0] * piece.size[1] * piece.size[2] * 9, velocity, spin, through);
+    piece.physics = world.physics.mobilizeScenery(object, piece.size[0] * piece.size[1] * piece.size[2] * 9, velocity, spin, through);
     piece.released = true;
-    world.fragments.push({ object, mesh: piece.mesh, born: time });
+    world.fragments.push({ object: piece.physics, mesh: piece.mesh, born: time });
   }
 
   update(time) {

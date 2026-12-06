@@ -1,6 +1,6 @@
 import {
   Box3, BoxGeometry, BufferAttribute, BufferGeometry, Color, CylinderGeometry, DataTexture, IcosahedronGeometry, Sphere,
-  MathUtils, Mesh, MeshStandardNodeMaterial,
+  MathUtils, Mesh, MeshStandardMaterial, MeshStandardNodeMaterial,
   LinearMipmapLinearFilter, PlaneGeometry, Quaternion, RepeatWrapping, RGBAFormat,
   SRGBColorSpace, Vector3,
 } from 'three';
@@ -10,6 +10,7 @@ import { SceneryDamage } from './sceneryDamage.js';
 import { buildHarborScenery } from './harborScenery.js';
 import { GroundCrater } from './groundCrater.js';
 import { terrainColor, waterMaterial } from './renderNodes.js';
+import { tabletWater } from './tabletShaders.js';
 import { partitionSurface } from './terrainSurface.js';
 import { uniform } from 'three/tsl';
 
@@ -64,8 +65,8 @@ export const spawnFor = (map) => ({
 
 export class Environment {
   constructor({ map, scene, physics, prepareMaterial, effects, sun, kit, lowQuality = false,
-    terrainQuality = lowQuality ? 0 : 2, waterQuality = lowQuality ? 0 : 2, terrainData }) {
-    Object.assign(this, { map, scene, physics, prepareMaterial, effects, sun, lowQuality, terrainQuality, waterQuality, kit, terrainData });
+    terrainQuality = lowQuality ? 0 : 2, waterQuality = lowQuality ? 0 : 2, terrainData, directGL = false }) {
+    Object.assign(this, { map, scene, physics, prepareMaterial, effects, sun, lowQuality, terrainQuality, waterQuality, kit, terrainData, directGL });
     this.time = 0;
     this.sections = [];
     this.fragments = [];
@@ -85,13 +86,18 @@ export class Environment {
     else populateScenery(this, hash, coastLine, river, valley);
     addScenerySites(this);
     this.damage.towers?.commit();
+    this.damage.boxes.build(this.sections);
     this.commitBatches();
+  }
+
+  standardMaterial(parameters) {
+    return this.directGL ? new MeshStandardMaterial(parameters) : new MeshStandardNodeMaterial(parameters);
   }
 
   material(color, kind = 'concrete') {
     const key = kind + color;
     if (!this.materials.has(key)) {
-      const material = new MeshStandardNodeMaterial({ color, roughness: .86 });
+      const material = this.standardMaterial({ color, roughness: .86 });
       if (kind === 'glass') {
         material.metalness = .56;
         material.roughness = .29;
@@ -117,7 +123,7 @@ export class Environment {
     terrain.setAttribute('color', new BufferAttribute(colors, 3));
     terrain.setAttribute('uv', new BufferAttribute(uv, 2));
     terrain.setAttribute('normal', new BufferAttribute(normals, 3));
-    const material = new MeshStandardNodeMaterial({ vertexColors: true, roughness: .96,
+    const material = this.standardMaterial({ vertexColors: true, roughness: .96,
       ...(this.terrainQuality === 0 ? {} : terrainMaps()) });
     this.prepareMaterial(material);
     if (material.map) material.colorNode = terrainColor(material.map, this.terrainQuality);
@@ -160,9 +166,10 @@ export class Environment {
     const geometry = new PlaneGeometry(2 * HALF, 2 * HALF, segments, segments);
     geometry.rotateX(-Math.PI * .5);
     this.waterClock = uniform(0);
-    const material = waterMaterial(this.waterClock, this.sun,
-      new Color(this.map === 'city' ? '#2f5466' : '#2f7186'),
-      this.scene.fog?.color.clone() ?? new Color('#b7c8cf'), this.waterQuality === 0, this.waterQuality === 3);
+    const tint = new Color(this.map === 'city' ? '#2f5466' : '#2f7186');
+    const haze = this.scene.fog?.color.clone() ?? new Color('#b7c8cf');
+    const material = this.directGL ? tabletWater(this.waterClock, this.sun, tint, haze, this.crater)
+      : waterMaterial(this.waterClock, this.sun, tint, haze, this.waterQuality === 0, this.waterQuality === 3);
     this.crater.mask(material, 'water');
     const water = new Mesh(geometry, material);
     water.position.y = SEA;
@@ -318,8 +325,7 @@ export class Environment {
     mesh.castShadow = mesh.receiveShadow = true;
     this.scene.add(mesh);
     const section = { mesh, size, color, kind, load };
-    const shape = RAPIER.ColliderDesc.cuboid(...size.map((value) => value / 2));
-    section.physics = this.physics.addFixed(shape, position, { type: 'section', section });
+    section.physics = this.physics.addStructure(position, size, { section });
     this.sections.push(section);
     return section;
   }

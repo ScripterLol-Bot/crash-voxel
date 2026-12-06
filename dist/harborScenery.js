@@ -31,8 +31,12 @@ function pavedRoad(env, points, width, lift = .24, marked = true) {
 function cargoStack(env, x, y, z, rows, seed) {
   for (let i = 0; i < rows; i++) {
     const height = 1 + (seed + i * 3) % 4;
+    let lower;
     for (let j = 0; j < height; j++) {
-      env.box([x + i * 3.4, y + 1.3 + j * 2.6, z], [3.18, 2.58, 12.25], cargo[(seed + i + j * 3) % cargo.length], 'concrete');
+      const container = structure(env, [x + i * 3.4, y + 1.3 + j * 2.6, z], [3.18, 2.58, 12.25],
+        cargo[(seed + i + j * 3) % cargo.length], 'Cargo container');
+      if (lower) lower.above = container;
+      lower = container;
     }
   }
 }
@@ -49,12 +53,12 @@ function ship(env, x, z, seed, bow) {
 
 function crane(env, x, z) {
   const orange = '#ba7747';
+  const gantry = structure(env, [x, 41, z], [23, 4, 5.2], orange, 'Crane gantry');
+  gantry.above = structure(env, [x + 32, 46, z], [114, 3, 3.1], orange, 'Crane boom');
   for (const offset of [-8, 8]) {
-    structure(env, [x + offset, 24, z], [3.7, 36, 4], orange, 'Port crane');
+    structure(env, [x + offset, 24, z], [3.7, 36, 4], orange, 'Port crane').above = gantry;
     env.box([x + offset, 8, z], [7, 4, 8], steel, 'concrete');
   }
-  env.box([x, 41, z], [23, 4, 5.2], orange, 'concrete');
-  env.box([x + 32, 46, z], [114, 3, 3.1], orange, 'concrete');
   env.box([x + 78, 35, z], [1.1, 20, .8], steel, 'concrete');
   env.box([x + 78, 24.5, z], [4.2, .8, 10], steel, 'concrete');
   env.box([x - 5, 52, z], [1.1, 6, 1.1], '#ffab71', 'light');

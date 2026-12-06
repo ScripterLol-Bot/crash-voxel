@@ -13,7 +13,9 @@ crash-voxel/
 │   ├── simulator.js
 │   ├── renderNodes.js
 │   ├── graphicsSettings.js
+│   ├── tabletShaders.js
 │   ├── physics.js
+│   ├── nearbyStructures.js
 │   ├── aerodynamics.js
 │   ├── aircraft.js
 │   ├── flightFailures.js
@@ -29,6 +31,8 @@ crash-voxel/
 │   ├── destructibleWorld.js
 │   ├── sceneryDetails.js
 │   ├── sceneryDamage.js
+│   ├── sectionBatches.js
+│   ├── jayaLandmark.js
 │   ├── groundCrater.js
 │   ├── terrainSurface.js
 │   ├── terrainData.js
@@ -109,13 +113,13 @@ Import the GitHub repository and leave **Root Directory** at the repository root
 
 The **Controls** dialog lists gamepad mappings. Tap **Touch** in the flight toolbar to show the stick, throttle, and function buttons. If enabled in **Settings**, the tilt reference is captured when the simulator receives the first sensor reading after launch.
 
-**Automatic** uses the Tablet graphics profile on iPad and other touch-first devices. Tablet adjusts render resolution when frame rendering falls behind. **Medium** adds lighting and shadows at a lower render cost than High. **High** adds cloud rim lighting, ocean glints and wave crests, higher-resolution shadows, and cinematic color grading. Low Quality fixes resolution at a lower setting.
+**Automatic** uses the Tablet graphics profile on iPad and other touch-first devices. Tablet adjusts render resolution when frame rendering falls behind. Tablet and Low Quality use Three.js’s direct WebGL 2 renderer with the preset effects. Advanced lighting, post-processing, and MSAA use Three.js’s node renderer with its WebGL 2 backend. **Medium** adds lighting and shadows at a lower render cost than High. **High** adds cloud rim lighting, ocean glints and wave crests, higher-resolution shadows, and cinematic color grading. Low Quality fixes resolution at a lower setting.
 
 Open **Settings → Advanced Graphics Settings** to override individual preset values. Edits are saved locally and apply to the next flight. **Reset to preset** clears the overrides. MSAA uses the highest sample count the device supports at or below the request. The panel reports the sample count from the last flight. Image and camera motion blur have independent shader sample counts.
 
 The loading screen follows asset loading, terrain generation, aircraft assembly, and the first rendered frame. The terrain worker builds the terrain arrays and normals while aircraft and scenery assets load.
 
-Add `?perf=1` to the game URL to enable local performance counters. The `data-performance` attribute on the `surface` canvas reports FPS, render pixels, draw calls, CPU render time, GPU fence wait, and average time per physics step for flight forces, the Rapier solver, ground crush, and impact handling. `data-load-ms` measures time from launch to the first submitted frame.
+Add `?perf=1` to the game URL to enable local performance counters. The `data-performance` attribute on the `surface` canvas reports FPS, render pixels, draw calls, render path, active nearby structure colliders, CPU render time, GPU fence wait, and average time per physics step for flight forces, the Rapier solver, ground crush, and impact handling. `data-load-ms` measures time from launch to the first submitted frame.
 
 Open **Failures** in flight to cut power to one engine, trigger an **Engine Flameout**, reduce control authority, or jam the landing gear. A flameout immediately removes thrust from one working engine and adds drag. Choose **Random failures** under **Settings → Flight mode** to get one surprise fault 25–55 seconds into the flight. Restarting clears all active faults.
 
@@ -125,7 +129,7 @@ Open **Failures** in flight to cut power to one engine, trigger an **Engine Flam
 - A steep nose impact brakes the nose locally while the middle and rear carry forward. A soft-body lattice in each affected section drives the compressed skin and collision hull. Closing joints absorb energy and transfer momentum until they tear. Detached pieces retain their motion, and further collisions between sections can add crushing damage. Large pieces remain rigid bodies while hundreds of light fragments tumble through the debris field. Hard ground impacts produce dust, fires, and, for a steep strike, a crater.
 - Harbor Point uses one graded surface for the runway, taxiway junctions and apron. Their pavement and paint share a texture. Along the shoreline, buoyancy and drag build as each part enters the water, with separate splash, wake, and impact responses.
 - Towers in Glass District and the Jaya Heights high-rise blocks use localized façade damage. Small debris can chip a face. In a heavy breakthrough, swept collision tests release the affected cells, and dust can vent through the far side if the opening reaches it.
-- Coldfall Range has hillside hamlets and lookout posts, and Cinder Basin has outposts and sandstone formations. Jaya Heights has tropical streets, canal walks, a viaduct, and the Crescent Spire. Scenery uses spatial instance batches so the renderer can skip out-of-view cells and distant detail. Culling is independent of the collision geometry.
+- Coldfall Range has hillside hamlets and lookout posts, and Cinder Basin has outposts and sandstone formations. Jaya Heights has tropical streets, canal walks, a breakable viaduct, and twin towers linked by a sectional skybridge. Harbor Point cargo containers and crane booms also break under impact. Spatial render batches can skip out-of-view cells and distant detail. The physics world activates fixed structure colliders around the moving aircraft and debris, including the remaining cells of a damaged building.
 - The Sovereign S-88 is a four-engine jumbo with an upper cabin, the Orin N-70 is a single-aisle twinjet, and the Lumen L-31 is a long-haul widebody. The Vortex, Wren, and Kestrel have stronger wing joints to carry flight and scrape loads.
 - Three.js renders metallic and roughness materials, camera-following sun shadows, procedural cloud layers, water, bloom, and four camera modes. Audio uses oscillators and filtered noise. Spoken warnings use the browser’s speech synthesis when available.
 - Impact Analysis records four seconds of simulation after a substantial impact. Open it from the flight view during recording or once it is ready. The report includes speed, pitch, peak deceleration, impact impulse, structural damage, and an event timeline. The fictional occupant model uses each occupied cabin zone’s recorded acceleration, deformation, damage, and exposure to fire or water. The per-zone and overall counts are repeatable for the same flight data.

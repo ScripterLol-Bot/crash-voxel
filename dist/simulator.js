@@ -147,13 +147,21 @@ export async function startSimulation({ aircraft, map, options, context, returnT
   const canvas = previousCanvas.cloneNode(false);
   const flight = get('flight');
   const graphics = getGraphics(options.quality, options.graphics, isTouchDisplay());
+  const directGL = graphics.economy && graphics.terrain === 0 && graphics.water === 0
+    && graphics.shadows < 0 && graphics.clouds < 0 && graphics.reflections < 0
+    && graphics.bloom < 0 && graphics.grading < 0 && !graphics.msaa && !graphics.blur && !graphics.motionBlur;
   const gl = canvas.getContext('webgl2', { alpha: true, antialias: false, powerPreference: 'high-performance' });
   if (!gl) throw new Error('This browser could not create a WebGL 2 context.');
   const hdr = Boolean(gl.getExtension('EXT_color_buffer_float'));
-  // Three's node renderer also compiles the material and post shaders for WebGL 2.
-  const renderer = new T.WebGPURenderer({ canvas, context: gl, forceWebGL: true, antialias: false,
-    colorBufferType: hdr ? T.HalfFloatType : T.UnsignedByteType });
-  await renderer.init();
+  let renderer;
+  if (directGL) {
+    const { WebGLRenderer } = await import('https://cdn.jsdelivr.net/npm/three@0.179.1/build/three.module.js');
+    renderer = new WebGLRenderer({ canvas, context: gl });
+  } else {
+    renderer = new T.WebGPURenderer({ canvas, context: gl, forceWebGL: true, antialias: false,
+      colorBufferType: hdr ? T.HalfFloatType : T.UnsignedByteType });
+    await renderer.init();
+  }
   previousCanvas.replaceWith(canvas);
   delete canvas.dataset.performance;
   delete canvas.dataset.graphicsBackend;
@@ -272,10 +280,10 @@ export async function startSimulation({ aircraft, map, options, context, returnT
         await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
         next.physics = await createPhysics();
         next.light = lighting(scene, camera, renderer, options.sun, map.id, graphics);
-        next.effects = new FlightParticles(scene, audio, majorImpact, graphics.economy);
+        next.effects = new FlightParticles(scene, audio, majorImpact, graphics.economy, directGL);
         next.environment = new Environment({ map: map.id, scene, physics: next.physics,
           prepareMaterial, effects: next.effects, sun: next.light.sun, lowQuality: graphics.economy,
-          terrainQuality: graphics.terrain, waterQuality: graphics.water, kit, terrainData });
+          terrainQuality: graphics.terrain, waterQuality: graphics.water, kit, terrainData, directGL });
         progress(84, 'Assembling the aircraft');
         await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
         next.craft = await loadAircraft({ scene, physics: next.physics, spec: aircraft, spawn: spawnFor(map.id),
@@ -437,6 +445,7 @@ export async function startSimulation({ aircraft, map, options, context, returnT
       stats.flight += impactStart - stepStart;
       physics.measure = stats;
     }
+    physics.nearby.update(craft, environment.fragments, cameraMode === 1 ? camera.position : null);
     environment.damage.breach?.ahead(craft, t);
     physics.step(onContact, { craft, terrain: environment, time: t });
     environment.damage.breach?.advanceImpact(craft, t);
@@ -673,7 +682,7 @@ export async function startSimulation({ aircraft, map, options, context, returnT
       firstFrame?.();
       firstFrame = undefined;
       if (diagnostics) { stats.visual += performance.now() - visualStart; stats.submitted++; }
-      if (graphics.economy || diagnostics) {
+      if ((!directGL && graphics.economy) || diagnostics) {
         const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
         if (sync) {
           pendingFrames.push({ sync, submitted: diagnostics ? performance.now() : 0 });
@@ -705,7 +714,10 @@ export async function startSimulation({ aircraft, map, options, context, returnT
           crushMs: +(stats.crush / Math.max(1, stats.steps)).toFixed(2),
           flightMs: +(stats.flight / Math.max(1, stats.steps)).toFixed(2),
           impactsMs: +(Math.max(0, stats.impacts - stats.solver - stats.crush) / Math.max(1, stats.steps)).toFixed(2),
-          drawCalls: renderer.info.render.drawCalls,
+          drawCalls: renderer.info.render.drawCalls ?? renderer.info.render.calls,
+          renderPath: directGL ? 'direct' : 'node',
+          nearbyStructures: sortie.physics.nearby.active.size,
+          totalStructures: sortie.environment.sections.length,
           renderCpuMs: +(stats.visual / Math.max(1, stats.submitted)).toFixed(2),
           gpuWaitMs: +(stats.gpu / Math.max(1, stats.submitted)).toFixed(2),
           blocked: +(stats.blocked / stats.frames).toFixed(2) });

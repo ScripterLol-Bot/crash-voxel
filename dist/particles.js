@@ -3,6 +3,7 @@ import {
   InstancedBufferGeometry, Mesh, OneFactor, OneMinusSrcAlphaFactor, PlaneGeometry, NodeMaterial, Vector3,
 } from 'three';
 import { attribute, cameraProjectionMatrix, cameraViewMatrix, float, mix, positionGeometry, smoothstep, uv, varying, vec2, vec4 } from 'three/tsl';
+import { tabletParticles } from './tabletShaders.js';
 
 const UP = new Vector3(0, 1, 0);
 const palette = Object.fromEntries(Object.entries({
@@ -17,7 +18,7 @@ const SMOKE_SCREEN_BUDGET = 1.0;
 const GLOW_SCREEN_BUDGET = .44;
 const backToFront = (a, b) => b.depth - a.depth;
 
-function batch(scene, capacity) {
+function batch(scene, capacity, directGL) {
   const base = new PlaneGeometry(1, 1);
   const geometry = new InstancedBufferGeometry();
   geometry.index = base.index;
@@ -33,6 +34,15 @@ function batch(scene, capacity) {
   }
   geometry.instanceCount = 0;
   // Premultiplied alpha lets hot particles add light and smoke absorb it in the same draw.
+  const material = directGL ? tabletParticles() : nodeParticles();
+  const mesh = new Mesh(geometry, material);
+  mesh.frustumCulled = false;
+  mesh.renderOrder = 4;
+  scene.add(mesh);
+  return { geometry, properties };
+}
+
+function nodeParticles() {
   const material = new NodeMaterial();
   material.transparent = true;
   material.depthWrite = false;
@@ -61,21 +71,17 @@ function batch(scene, capacity) {
   const opacity = soft.mul(smoothstep(.02, .65, soft.add(waves.mul(.24))), data.x);
   material.fragmentNode = vec4(pigment.mul(float(.85).add(waves.mul(.15), p.y.mul(.07)), opacity),
     data.z.lessThan(0).select(0, opacity));
-  const mesh = new Mesh(geometry, material);
-  mesh.frustumCulled = false;
-  mesh.renderOrder = 4;
-  scene.add(mesh);
-  return { geometry, properties };
+  return material;
 }
 
 export class FlightParticles {
-  constructor(scene, audio, onMajor, lowQuality = false) {
+  constructor(scene, audio, onMajor, lowQuality = false, directGL = false) {
     Object.assign(this, { audio, onMajor });
     const capacity = lowQuality ? 224 : 512;
     this.frameEmission = lowQuality ? 72 : 144;
     this.burstLimit = lowQuality ? 36 : 72;
     this.coverageScale = lowQuality ? .6 : 1;
-    this.batch = batch(scene, capacity);
+    this.batch = batch(scene, capacity, directGL);
     this.free = Array.from({ length: capacity }, () => ({ position: new Vector3(), velocity: new Vector3() }));
     this.active = [];
     this.sorted = [];
