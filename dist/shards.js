@@ -64,8 +64,8 @@ export class ShardPool {
       return;
     }
     let live = 0;
-    let matricesChanged = false;
-    let colorsChanged = false;
+    let firstMatrix = Infinity, lastMatrix = -1;
+    let firstColor = Infinity, lastColor = -1;
     for (const item of this.active) {
       const { body } = item.object;
       const p = body.translation();
@@ -87,19 +87,29 @@ export class ShardPool {
       if (moved) {
         item.slot = live;
         this.mesh.setColorAt(live, item.color);
-        colorsChanged = true;
+        firstColor = Math.min(firstColor, live);
+        lastColor = live;
       }
       if (!item.settled || !item.drawnStill || moved) {
         const q = body.rotation();
         this.rotation.set(q.x, q.y, q.z, q.w);
         this.mesh.setMatrixAt(live, this.matrix.compose(this.position, this.rotation, item.size));
         item.drawnStill = item.settled;
-        matricesChanged = true;
+        firstMatrix = Math.min(firstMatrix, live);
+        lastMatrix = live;
       }
       this.active[live++] = item;
     }
     this.active.length = this.mesh.count = live;
-    if (matricesChanged) this.mesh.instanceMatrix.needsUpdate = true;
-    if (colorsChanged) this.mesh.instanceColor.needsUpdate = true;
+    if (lastMatrix >= 0) {
+      const matrix = this.mesh.instanceMatrix;
+      matrix.addUpdateRange(firstMatrix * 16, (lastMatrix - firstMatrix + 1) * 16);
+      matrix.needsUpdate = true;
+    }
+    if (lastColor >= 0) {
+      const color = this.mesh.instanceColor;
+      color.addUpdateRange(firstColor * 3, (lastColor - firstColor + 1) * 3);
+      color.needsUpdate = true;
+    }
   }
 }

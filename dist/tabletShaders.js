@@ -1,4 +1,5 @@
-import { CustomBlending, OneFactor, OneMinusSrcAlphaFactor, ShaderMaterial } from 'three';
+import { CustomBlending, DataArrayTexture, GLSL3, LinearFilter, MathUtils, OneFactor,
+  OneMinusSrcAlphaFactor, ShaderMaterial } from 'three';
 
 // Direct GLSL versions of the lightweight water and particle materials.
 // Advanced presets continue through Three's node renderer.
@@ -43,10 +44,45 @@ export function tabletWater(clock, sun, tint, haze, crater) {
   });
 }
 
+const masksPerTurn = 32;
+const maskSize = 48;
+let bakedMasks;
+
+function particleMask() {
+  if (!bakedMasks) {
+    // Pack turbulence, rolling dust, and round opacity into one sample per fragment.
+    const { smoothstep } = MathUtils;
+    bakedMasks = new Uint8Array(maskSize ** 2 * masksPerTurn * 4);
+    for (let layer = 0; layer < masksPerTurn; layer++) {
+      const angle = layer / masksPerTurn * 6.283;
+      const dx = Math.cos(angle) * .28, dy = Math.sin(angle) * .28;
+      for (let row = 0; row < maskSize; row++) for (let column = 0; column < maskSize; column++) {
+        const x = column / (maskSize - 1) * 2 - 1, y = row / (maskSize - 1) * 2 - 1;
+        const edge = x * x + y * y;
+        const wave = Math.sin(x * 8 + angle) * Math.sin(y * 7 - angle);
+        const lobes = Math.min(Math.hypot(x - dx, y - dy), Math.hypot(x + dx, y + dy) * 1.14);
+        const rolling = (1 - smoothstep(lobes + wave * .07, .32, .82)) * (1 - smoothstep(edge, .73, 1));
+        const offset = (layer * maskSize ** 2 + row * maskSize + column) * 4;
+        bakedMasks[offset] = Math.round(127.5 * (wave + 1));
+        bakedMasks[offset + 1] = Math.round(255 * rolling);
+        bakedMasks[offset + 2] = Math.round(255 * (1 - smoothstep(edge, .03, .99)));
+        bakedMasks[offset + 3] = 255;
+      }
+    }
+  }
+  const texture = new DataArrayTexture(bakedMasks, maskSize, maskSize, masksPerTurn);
+  texture.magFilter = texture.minFilter = LinearFilter;
+  texture.needsUpdate = true;
+  return texture;
+}
+
 export function tabletParticles() {
-  return new ShaderMaterial({
+  const mask = particleMask();
+  const material = new ShaderMaterial({
     transparent: true, depthWrite: false, blending: CustomBlending,
     blendSrc: OneFactor, blendDst: OneMinusSrcAlphaFactor,
+    glslVersion: GLSL3,
+    uniforms: { mask: { value: mask } },
     vertexShader: `
       attribute vec3 center, plumeColor;
       attribute vec4 plume;
@@ -62,26 +98,28 @@ export function tabletParticles() {
         gl_Position = projectionMatrix * vec4(view.xy + rotated * plume.x, view.zw);
       }`,
     fragmentShader: `
+      precision highp sampler2DArray;
+      uniform sampler2DArray mask;
       varying vec3 pigment, data;
       varying vec2 quadUV;
+      out vec4 fragmentColor;
+      #define gl_FragColor fragmentColor
       void main() {
-        vec2 p = quadUV * 2. - 1.;
-        float edge = dot(p, p);
-        float seed = fract(abs(data.z)) * 6.283;
-        float waves = sin(p.x * 8. + seed) * sin(p.y * 7. - seed);
-        vec2 lobe = vec2(cos(seed), sin(seed)) * .28;
-        float lobes = min(length(p - lobe), length(p + lobe) * 1.14);
-        float roundPlume = 1. - smoothstep(.03, .99, edge);
-        float rolling = (1. - smoothstep(.32, .82, lobes + waves * .07)) * (1. - smoothstep(.73, 1., edge));
-        float soft = abs(data.z) > 1. ? rolling : roundPlume;
+        float layer = floor(fract(fract(abs(data.z)) + .5 / ${masksPerTurn}.) * ${masksPerTurn}.);
+        vec2 sampleUV = (quadUV * ${maskSize - 1}. + .5) / ${maskSize}.;
+        vec3 shape = texture(mask, vec3(sampleUV, layer)).rgb;
+        float waves = shape.r * 2. - 1.;
+        float soft = abs(data.z) > 1. ? shape.g : shape.b;
         float opacity = soft * smoothstep(.02, .65, soft + waves * .24) * data.x;
         if (opacity < .001) discard;
-        gl_FragColor = vec4(pigment * (.85 + waves * .15 + p.y * .07), 1.);
+        gl_FragColor = vec4(pigment * (.78 + waves * .15 + quadUV.y * .14), 1.);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
         gl_FragColor = vec4(gl_FragColor.rgb * opacity, data.z < 0. ? 0. : opacity);
       }`,
   });
+  material.addEventListener('dispose', () => mask.dispose());
+  return material;
 }
 
 export function tabletFacade(material) {

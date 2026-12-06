@@ -60,7 +60,7 @@ export class FragmentField {
     this.lastSync = time;
     this.dirty = false;
     const end = this.active.length;
-    let changed = end !== this.mesh.count;
+    let first = Infinity, last = -1;
     for (let i = 0; i < end; i++) {
       const item = this.active[i];
       if (item.asleep) continue;
@@ -81,9 +81,14 @@ export class FragmentField {
       if (time - item.born > 12) item.asleep = true;
       item.rotation.multiply(this.turn.setFromAxisAngle(item.spin, item.rotationSpeed * dt));
       this.mesh.setMatrixAt(i, this.matrix.compose(position, item.rotation, item.size));
-      changed = true;
+      first = Math.min(first, i);
+      last = i;
     }
     this.mesh.count = end;
-    if (changed) this.mesh.instanceMatrix.needsUpdate = true;
+    if (last >= 0) {
+      const matrix = this.mesh.instanceMatrix;
+      matrix.addUpdateRange(first * 16, (last - first + 1) * 16);
+      matrix.needsUpdate = true;
+    }
   }
 }

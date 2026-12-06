@@ -136,11 +136,13 @@ function terrainTint(map, x, y, z, slope) {
 
 export function buildTerrainData(map, detail) {
   const count = CUTS + 1;
-  const renderTriangles = detail === 2 ? new Uint32Array((CUTS / 2) ** 2 * 6) : null;
+  const renderCount = CUTS / detail + 1;
   const vertices = new Float32Array(count * count * 3);
-  const colors = new Float32Array(vertices.length);
-  const uv = new Float32Array(count * count * 2);
   const triangles = new Uint32Array(CUTS * CUTS * 6);
+  const renderVertices = detail === 1 ? vertices : new Float32Array(renderCount ** 2 * 3);
+  const renderTriangles = detail === 1 ? triangles : new Uint16Array((renderCount - 1) ** 2 * 6);
+  const colors = new Float32Array(renderVertices.length);
+  const uv = new Float32Array(renderCount ** 2 * 2);
   const step = HALF * 2 / CUTS;
   for (let j = 0; j < count; j++) {
     for (let i = 0; i < count; i++) {
@@ -152,23 +154,31 @@ export function buildTerrainData(map, detail) {
       vertices[a * 3 + 1] = y;
       vertices[a * 3 + 2] = z;
       if (i % detail === 0 && j % detail === 0) {
+        const renderIndex = i / detail + j / detail * renderCount;
+        if (detail > 1) {
+          renderVertices[renderIndex * 3] = x;
+          renderVertices[renderIndex * 3 + 1] = y;
+          renderVertices[renderIndex * 3 + 2] = z;
+          if (i < CUTS && j < CUTS) {
+            const next = renderIndex + renderCount;
+            const offset = (i / detail + j / detail * (renderCount - 1)) * 6;
+            renderTriangles.set([renderIndex, next, renderIndex + 1, renderIndex + 1, next, next + 1], offset);
+          }
+        }
         const slope = Math.hypot(terrainHeight(map, x + 18, z) - y, terrainHeight(map, x, z + 18) - y) / 18;
         const color = terrainTint(map, x, y, z, slope);
-        color.toArray(colors, a * 3);
-        uv[a * 2] = x / 178;
-        uv[a * 2 + 1] = z / 178;
-        if (renderTriangles && i < CUTS && j < CUTS) {
-          const nextRow = a + count * 2;
-          renderTriangles.set([a, nextRow, a + 2, a + 2, nextRow, nextRow + 2], (i / 2 + j * CUTS / 4) * 6);
-        }
+        color.toArray(colors, renderIndex * 3);
+        uv[renderIndex * 2] = x / 178;
+        uv[renderIndex * 2 + 1] = z / 178;
       }
       if (i === CUTS || j === CUTS) continue;
       triangles.set([a, a + count, a + 1, a + 1, a + count, a + count + 1], (i + j * CUTS) * 6);
     }
   }
   const geometry = new BufferGeometry();
-  geometry.setAttribute('position', new BufferAttribute(vertices, 3));
-  geometry.setIndex(new BufferAttribute(renderTriangles ?? triangles, 1));
+  geometry.setAttribute('position', new BufferAttribute(renderVertices, 3));
+  geometry.setIndex(new BufferAttribute(renderTriangles, 1));
   geometry.computeVertexNormals();
-  return { count, detail, step, vertices, colors, uv, triangles, renderTriangles, normals: geometry.attributes.normal.array };
+  return { count, detail, step, vertices, triangles, renderVertices, renderTriangles, renderCount, colors, uv,
+    normals: geometry.attributes.normal.array };
 }

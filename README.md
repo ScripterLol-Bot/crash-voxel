@@ -117,7 +117,7 @@ The **Controls** dialog lists gamepad mappings. Tap **Touch** in the flight tool
 
 Open **Settings → Advanced Graphics Settings** to override individual preset values. Edits are saved locally and apply to the next flight. **Reset to preset** clears the overrides. MSAA uses the highest sample count the device supports at or below the request. The panel reports the sample count from the last flight. Image and camera motion blur have independent shader sample counts.
 
-The loading screen follows asset loading, terrain generation, aircraft assembly, and the first rendered frame. The terrain worker builds the terrain arrays and normals while aircraft and scenery assets load.
+The loading screen follows asset loading, terrain generation, aircraft assembly, and the first rendered frame. The terrain worker builds the terrain arrays and normals while aircraft and scenery assets load. Tablet uploads a compact terrain mesh with 16-bit indices and keeps the full-resolution collision surface for landing and impact calculations.
 
 Add `?perf=1` to the game URL to enable local performance counters. The `data-performance` attribute on the `surface` canvas reports FPS, render pixels, draw calls, render path, active nearby structure colliders, CPU render time, GPU fence wait, and average time per physics step for flight forces, the Rapier solver, ground crush, and impact handling. `data-load-ms` measures time from launch to the first submitted frame.
 

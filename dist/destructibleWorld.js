@@ -115,11 +115,11 @@ export class Environment {
   }
 
   makeTerrain() {
-    const { count, detail, step, vertices, colors, uv, triangles, renderTriangles, normals } =
+    const { count, detail, step, vertices, triangles, renderVertices, renderTriangles, renderCount, colors, uv, normals } =
       this.terrainData ?? buildTerrainData(this.map, this.lowQuality ? 2 : 1);
     this.terrainData = undefined;
     const terrain = new BufferGeometry();
-    terrain.setAttribute('position', new BufferAttribute(vertices, 3));
+    terrain.setAttribute('position', new BufferAttribute(renderVertices, 3));
     terrain.setAttribute('color', new BufferAttribute(colors, 3));
     terrain.setAttribute('uv', new BufferAttribute(uv, 2));
     terrain.setAttribute('normal', new BufferAttribute(normals, 3));
@@ -134,18 +134,18 @@ export class Environment {
       const endX = Math.min(CUTS, x + side), endZ = Math.min(CUTS, z + side);
       const tile = new BufferGeometry();
       for (const [name, attribute] of Object.entries(terrain.attributes)) tile.setAttribute(name, attribute);
-      const indices = new Uint32Array((endX - x) * (endZ - z) / detail ** 2 * 6);
+      const indices = new renderTriangles.constructor((endX - x) * (endZ - z) / detail ** 2 * 6);
       const bounds = new Box3();
-      const source = renderTriangles ?? triangles;
       let offset = 0;
       for (let row = z; row < endZ; row += detail) {
         const start = ((row / detail) * (CUTS / detail) + x / detail) * 6;
         const end = start + (endX - x) / detail * 6;
-        indices.set(source.subarray(start, end), offset);
+        indices.set(renderTriangles.subarray(start, end), offset);
         offset += end - start;
       }
       for (let row = z; row <= endZ; row += detail) for (let col = x; col <= endX; col += detail) {
-        bounds.expandByPoint(position.fromArray(vertices, (col + row * count) * 3));
+        const index = col / detail + row / detail * renderCount;
+        bounds.expandByPoint(position.fromArray(renderVertices, index * 3));
       }
       tile.setIndex(new BufferAttribute(indices, 1));
       tile.boundingBox = bounds;

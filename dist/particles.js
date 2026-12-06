@@ -367,8 +367,14 @@ export class FlightParticles {
   }
 
   update(dt, camera) {
-    camera.updateMatrixWorld();
     const { active, sorted } = this;
+    const { geometry, properties: { center, plumeColor, plume } } = this.batch;
+    this.emitted = this.impactBurst = 0;
+    if (!active.length) {
+      geometry.instanceCount = 0;
+      return;
+    }
+    camera.updateMatrixWorld();
     sorted.length = 0;
     const projection = camera.projectionMatrix.elements;
     const drag = Math.exp(-dt * .39), smokeDrag = Math.exp(-dt * .71);
@@ -396,7 +402,6 @@ export class FlightParticles {
     }
     active.length = live;
     sorted.sort(backToFront);
-    const { geometry, properties: { center, plumeColor, plume } } = this.batch;
     let smokeArea = 0, glowArea = 0;
     for (let i = sorted.length - 1; i >= 0; i--) {
       const item = sorted[i];
@@ -425,6 +430,5 @@ export class FlightParticles {
       attribute.needsUpdate = true;
     }
     geometry.instanceCount = count;
-    this.emitted = this.impactBurst = 0;
   }
 }

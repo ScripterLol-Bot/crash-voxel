@@ -10,6 +10,7 @@ export class GroundCrushContact {
     this.rapier = rapier;
     this.dt = step;
     this.active = new Map();
+    this.connected = [];
     this.terrainQuery = terrainQuery;
     this.craterQuery = craterQuery;
     this.impulse = new Vector3();
@@ -64,6 +65,13 @@ export class GroundCrushContact {
     const contacts = [];
     let correctionBudget = .17;
     this.refresh(craft, terrain, time);
+    if (!this.active.size) return contacts;
+    // Joint and part bookkeeping runs after the contact solve. The membership
+    // stays fixed during this step, while each contact still reads live velocity.
+    this.connected.length = 0;
+    for (const part of craft.parts) {
+      if (part.attached && !part.retired) this.connected.push(part);
+    }
     for (const [part, state] of this.active) {
       const { body, collider } = part.physics;
       const pose = new Quaternion().copy(collider.rotation());
@@ -89,7 +97,7 @@ export class GroundCrushContact {
         state.members = undefined;
         continue;
       }
-      const members = part.attached ? craft.parts.filter((item) => item.attached && !item.retired) : [part];
+      const members = part.attached ? this.connected : (state.detached ??= [part]);
       const momentum = new Vector3();
       let mass = 0;
       for (const member of members) {
