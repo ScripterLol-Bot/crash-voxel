@@ -244,6 +244,18 @@
     </footer>
   </dialog>
   <noscript><div class="launch-state">Enable JavaScript to load the flight deck.</div></noscript>
+  <dialog class="loading-screen" id="loading-screen" aria-labelledby="loading-title">
+    <div class="loading-panel">
+      <p class="loading-brand">FAULTLINE FLIGHT</p>
+      <h2 id="loading-title">Preparing your flight</h2>
+      <p id="loading-sortie"></p>
+      <progress id="loading-progress" value="0" max="100" aria-label="Flight loading progress"></progress>
+      <div class="loading-stage">
+        <span id="loading-message" role="status"></span><output id="loading-percent" for="loading-progress"></output>
+      </div>
+      <p class="loading-hint">Press C or tap the camera button to change the view.</p>
+    </div>
+  </dialog>
   <script type="module" src="./main.js"></script>
 </body>
 </html>

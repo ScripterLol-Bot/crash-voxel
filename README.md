@@ -1,6 +1,6 @@
 # Faultline Flight
 
-Faultline Flight is a browser flight and destruction sandbox with five fictional environments and nine aircraft. It uses Three.js for rendering, Rapier 3D WASM for rigid-body physics, Web Audio for sound, and Blender for aircraft and scenery models.
+Faultline Flight is a browser flight and destruction sandbox with five fictional environments and twelve aircraft. It uses Three.js for rendering, Rapier 3D WASM for rigid-body physics, Web Audio for sound, and Blender for aircraft and scenery models.
 
 ```text
 crash-voxel/
@@ -31,6 +31,8 @@ crash-voxel/
 │   ├── sceneryDamage.js
 │   ├── groundCrater.js
 │   ├── terrainSurface.js
+│   ├── terrainData.js
+│   ├── terrainWorker.js
 │   ├── towerBatches.js
 │   ├── towerBreach.js
 │   ├── shards.js
@@ -61,6 +63,12 @@ crash-voxel/
 │       ├── orin.png
 │       ├── lumen.glb
 │       ├── lumen.png
+│       ├── a380.glb
+│       ├── a380.png
+│       ├── dash8.glb
+│       ├── dash8.png
+│       ├── md11.glb
+│       ├── md11.png
 │       ├── scenery-kit.glb
 │       ├── jaya-heights.png
 │       └── cinder-basin.webp
@@ -105,7 +113,9 @@ The **Controls** dialog lists gamepad mappings. Tap **Touch** in the flight tool
 
 Open **Settings → Advanced Graphics Settings** to override individual preset values. Edits are saved locally and apply to the next flight. **Reset to preset** clears the overrides. MSAA uses the highest sample count the device supports at or below the request. The panel reports the sample count from the last flight. Image and camera motion blur have independent shader sample counts.
 
-Add `?perf=1` to the game URL to enable local performance counters. After launching a flight, inspect the `data-performance` attribute on the `surface` canvas for frame submissions per second, render pixels, average physics step time, render preparation and submission time, and how often a previous GPU submission was still in flight.
+The loading screen follows asset loading, terrain generation, aircraft assembly, and the first rendered frame. The terrain worker builds the terrain arrays and normals while aircraft and scenery assets load.
+
+Add `?perf=1` to the game URL to enable local performance counters. The `data-performance` attribute on the `surface` canvas reports FPS, render pixels, draw calls, CPU render time, GPU fence wait, and average time per physics step for flight forces, the Rapier solver, ground crush, and impact handling. `data-load-ms` measures time from launch to the first submitted frame.
 
 Open **Failures** in flight to cut power to one engine, trigger an **Engine Flameout**, reduce control authority, or jam the landing gear. A flameout immediately removes thrust from one working engine and adds drag. Choose **Random failures** under **Settings → Flight mode** to get one surprise fault 25–55 seconds into the flight. Restarting clears all active faults.
 

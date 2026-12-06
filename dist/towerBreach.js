@@ -1,5 +1,5 @@
-import { Box3, MathUtils, Ray, Vector3 } from 'three';
-import { orientation, RAPIER, STEP, vec } from './physics.js';
+import { Box3, Matrix4, MathUtils, Quaternion, Ray, Vector3 } from 'three';
+import { orientation, RAPIER, STEP, TOWER_QUERY, vec } from './physics.js';
 
 const { clamp } = MathUtils;
 const MIN_SPEED = 23;
@@ -7,8 +7,10 @@ const HORIZON = STEP * 2.6;
 const SKIN = .11;
 const MAX_TILES = 2;
 const MAX_OPENINGS = 14;
+const BIN = 128;
 const still = new Vector3();
 const upright = { x: 0, y: 0, z: 0, w: 1 };
+const unitScale = new Vector3(1, 1, 1);
 
 function work(volume, core, stiffness) {
   return volume * stiffness * (core ? 11200 : 6300);
@@ -28,10 +30,52 @@ export class TowerBreach {
     this.swept = new Map();
     this.nextVicinityCheck = 0;
     this.nearTower = false;
+    this.bins = new Map();
+    this.hulls = new WeakMap();
+    this.transform = new Matrix4();
+    this.rotation = new Quaternion();
+    this.displacement = new Vector3();
+    this.sweepBounds = new Box3();
     this.isTower = (collider) => {
       const object = world.physics.objects.get(collider.handle);
       return Boolean(object?.section?.breachable && !object.cell?.released);
     };
+  }
+
+  register(section) {
+    const half = new Vector3(...section.size).multiplyScalar(.5);
+    const bounds = new Box3(section.mesh.position.clone().sub(half), section.mesh.position.clone().add(half));
+    for (let x = Math.floor(bounds.min.x / BIN); x <= Math.floor(bounds.max.x / BIN); x++) {
+      for (let z = Math.floor(bounds.min.z / BIN); z <= Math.floor(bounds.max.z / BIN); z++) {
+        const key = x + ':' + z;
+        if (!this.bins.has(key)) this.bins.set(key, []);
+        this.bins.get(key).push(bounds);
+      }
+    }
+  }
+
+  mayReachTower(bounds) {
+    for (let x = Math.floor(bounds.min.x / BIN); x <= Math.floor(bounds.max.x / BIN); x++) {
+      for (let z = Math.floor(bounds.min.z / BIN); z <= Math.floor(bounds.max.z / BIN); z++) {
+        const floors = this.bins.get(x + ':' + z);
+        if (floors?.some((floor) => floor.intersectsBox(bounds))) return true;
+      }
+    }
+    return false;
+  }
+
+  sweptBounds(part, shape, start, rotation, incoming, horizon, out) {
+    let hull = this.hulls.get(shape);
+    if (!hull) {
+      hull = new Box3().setFromArray(shape.vertices ?? (part.colliderCrush > 0 ? part.buckledHull : part.hullPoints));
+      this.hulls.set(shape, hull);
+    }
+    out.copy(hull).applyMatrix4(this.transform.compose(start, this.rotation.copy(rotation), unitScale));
+    const offset = this.displacement.copy(incoming).multiplyScalar(horizon);
+    out.min.x += Math.min(0, offset.x); out.max.x += Math.max(0, offset.x);
+    out.min.y += Math.min(0, offset.y); out.max.y += Math.max(0, offset.y);
+    out.min.z += Math.min(0, offset.z); out.max.z += Math.max(0, offset.z);
+    return out.expandByScalar(SKIN + .005);
   }
 
   ahead(craft, time) {
@@ -73,8 +117,13 @@ export class TowerBreach {
       if (start.distanceToSquared(this.center) > radius * radius) continue;
       const rotation = collider.rotation();
       const shape = collider.shape;
+      // A swept AABB can reject empty space without a WASM convex cast. It
+      // encloses the complete hull and motion, so passing traffic sees the
+      // same narrow-phase tests and impact response.
+      const bounds = this.sweptBounds(part, shape, start, rotation, incoming, horizon, this.sweepBounds);
+      if (!this.mayReachTower(bounds)) continue;
       const hit = physics.world.castShape(start, rotation, incoming, shape, SKIN, horizon, false,
-        RAPIER.QueryFilterFlags.ONLY_FIXED, undefined, collider, undefined, this.isTower);
+        RAPIER.QueryFilterFlags.ONLY_FIXED, TOWER_QUERY, collider);
       if (!hit) continue;
       const object = physics.objects.get(hit.collider.handle);
       // World casts return the fixed collider's witness and normal in world space.
@@ -82,7 +131,7 @@ export class TowerBreach {
       const speed = -incoming.dot(normal);
       if (speed < (part.towerSweep ? .15 : MIN_SPEED)) continue;
       const contact = vec(hit.witness1);
-      this.probes.push({ part, shape, start, rotation, incoming, normal, speed, contact, horizon,
+      this.probes.push({ part, shape, start, rotation, incoming, normal, speed, contact, horizon, bounds: bounds.clone(),
         section: object.section, arrival: hit.time_of_impact });
     }
     this.probes.sort((a, b) => a.arrival - b.arrival);
@@ -107,7 +156,7 @@ export class TowerBreach {
   }
 
   cut(craft, probe, section, energy, mass, remaining, time) {
-    const { part, shape, start, rotation, incoming, normal, speed, contact, horizon } = probe;
+    const { part, shape, start, rotation, incoming, normal, speed, contact, horizon, bounds } = probe;
     const cells = [];
     const axial = craft.entryForward ? -craft.entryForward.dot(normal) : speed / incoming.length();
     const fuselage = part.attached && part.role === 'body' && axial > .61 && speed / incoming.length() > .64;
@@ -118,10 +167,15 @@ export class TowerBreach {
     mass += allowance;
     // The old block has been replaced before this physics step, so test the
     // small cells directly while the broad phase is still on the old snapshot.
-    const reach = part.size.length() * .72 + section.cellRadius + incoming.length() * horizon;
+    const [w, h, d] = section.cells[0].size;
+    const reachSquared = (part.size.length() * .72 + section.cellRadius + incoming.length() * horizon) ** 2;
     for (const cell of section.cells) {
       if (cell.released) continue;
-      if (cell.mesh.position.distanceToSquared(start) > reach * reach) continue;
+      const { x, y, z } = cell.mesh.position;
+      if (x + w / 2 < bounds.min.x || x - w / 2 > bounds.max.x
+          || y + h / 2 < bounds.min.y || y - h / 2 > bounds.max.y
+          || z + d / 2 < bounds.min.z || z - d / 2 > bounds.max.z) continue;
+      if (cell.mesh.position.distanceToSquared(start) > reachSquared) continue;
       const hit = shape.castShape(start, rotation, incoming, section.cellShape,
         cell.mesh.position, upright, still, SKIN, horizon, false);
       if (hit) cells.push({ cell, arrival: hit.time_of_impact });

@@ -1,6 +1,7 @@
 import { BoxGeometry, CylinderGeometry, InstancedMesh, Matrix4, Quaternion, Vector3 } from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { cityCanal } from './terrainData.js';
 import { ribbon } from './airfield.js';
 import { RAPIER } from './physics.js';
 
@@ -47,19 +48,24 @@ export class SceneryTiles {
     this.distanceCulled = [];
   }
 
-  add(key, geometry, material, position, size, rotation = UNIT, range = Infinity) {
+  add(key, geometry, material, position, size, rotation = UNIT, range = Infinity, color) {
     const [x, y, z] = position;
     const scale = range === Infinity ? CELL * 1.65 : CELL;
     const tile = [key, geometry.id, material.id, Math.floor(x / scale), Math.floor(z / scale), range].join(':');
-    if (!this.pending.has(tile)) this.pending.set(tile, { geometry, material, range, matrices: [] });
-    this.pending.get(tile).matrices.push(new Matrix4().compose(new Vector3(x, y, z), rotation, new Vector3(...size)));
+    if (!this.pending.has(tile)) this.pending.set(tile, { geometry, material, range, matrices: [], colors: color ? [] : null });
+    const cell = this.pending.get(tile);
+    cell.matrices.push(new Matrix4().compose(new Vector3(x, y, z), rotation, new Vector3(...size)));
+    cell.colors?.push(color);
   }
 
   commit() {
-    for (const { geometry, material, range, matrices } of this.pending.values()) {
+    for (const { geometry, material, range, matrices, colors } of this.pending.values()) {
       const mesh = new InstancedMesh(geometry, material, matrices.length);
       mesh.name = range < Infinity ? 'Scenery detail cell' : 'Scenery cell';
-      for (let i = 0; i < matrices.length; i++) mesh.setMatrixAt(i, matrices[i]);
+      for (let i = 0; i < matrices.length; i++) {
+        mesh.setMatrixAt(i, matrices[i]);
+        if (colors) mesh.setColorAt(i, colors[i]);
+      }
       mesh.computeBoundingSphere();
       mesh.castShadow = !this.lowQuality && range > 650;
       mesh.receiveShadow = true;
@@ -73,6 +79,8 @@ export class SceneryTiles {
   }
 
   update(cameraPosition) {
+    if (this.lastCull && cameraPosition.distanceToSquared(this.lastCull) < 4 ** 2) return;
+    (this.lastCull ??= new Vector3()).copy(cameraPosition);
     for (const { mesh, limit } of this.distanceCulled) {
       // Three.js separately culls each cell against the camera and shadow frustums.
       mesh.visible = cameraPosition.distanceToSquared(mesh.boundingSphere.center) <= limit;
@@ -156,6 +164,37 @@ function solidScenery(env, position, size, surface = 'Structure') {
     { type: 'scenery', surface });
 }
 
+// Authored sites sit clear of existing roads, runways, and city blocks.
+const sites = {
+  city: { name: 'Intermodal warehouse', entries: [[764,-2635], [892,-2635], [1030,-2635], [1182,-2635]],
+    size:[67,15,49], walls:'#9c8d79', roof:'#61727a' },
+  coast: { name: 'Airport service hangar', entries: [[-788,1340], [-645,1350], [-610,1485], [-450,1370]],
+    size:[67,17,52], walls:'#8c9b9a', roof:'#526b78' },
+  alpine: { name: 'Mountain rescue lodge', entries: [[304,-920], [367,-926], [431,-929], [350,-1004]],
+    size:[22,8,20], walls:'#a08a70', roof:'#554746' },
+  basin: { name: 'Desert survey workshop', entries: [[-791,84], [-803,164], [-894,120], [-891,219]],
+    size:[36,10,24], walls:'#af8b63', roof:'#79604e' },
+  jaya: { name: 'Transit depot', entries: [[1400,1515], [1505,1515], [1607,1523], [1705,1525], [1540,1655]],
+    size:[57,15,40], walls:'#a6a48c', roof:'#507470' },
+};
+
+export function addScenerySites(env) {
+  const { name, entries, size: [width, height, depth], walls, roof } = sites[env.map];
+  for (const [x, z] of entries) {
+    const y = env.foundation(x, z, width + 3, depth + 3, walls);
+    const position = [x, y + height / 2, z];
+    const size = [width, height, depth];
+    const section = env.section(position, size, walls);
+    section.physics.surface = name;
+    section.above = env.section([x, y + height + .6, z], [width + 2, 1.2, depth + 2], roof, 'concrete', .74);
+    front(env, [x, y, z + depth / 2], width, height);
+    for (const side of [-1, 1]) {
+      env.box([x + side * width * .29, y + height + 1.6, z - depth * .18],
+        [width * .14, 1.8, depth * .18], '#75827f', 'concrete');
+    }
+  }
+}
+
 export function populateScenery(env, seed, coastLine, river, valley) {
   if (env.map === 'city') {
     for (let i = 0; i < 28; i++) {
@@ -228,8 +267,6 @@ export function populateScenery(env, seed, coastLine, river, valley) {
     else prop(env, 'Pavilion', x, z, { yaw: i * .17, range: 1600, size: .84 });
   }
 }
-
-export const cityCanal = (z) => -590 + 175 * Math.sin(z * .00118);
 
 export function buildJayaHeights(env, seed) {
   const dist = (x, z) => Math.hypot(x - 140, z + 500);

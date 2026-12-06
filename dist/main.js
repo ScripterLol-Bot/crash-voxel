@@ -30,6 +30,13 @@ const message = (text) => {
 let roster = [];
 let simulation;
 let tiltEnabled = false;
+const loadingScreen = get('loading-screen');
+loadingScreen.addEventListener('cancel', (event) => event.preventDefault());
+function loadingProgress(percent, stage) {
+  get('loading-progress').value = percent;
+  get('loading-percent').value = percent + '%';
+  get('loading-message').textContent = stage;
+}
 const graphicsResult = get('graphics-result');
 
 for (const [key, id] of [['weather', 'weather'], ['sun', 'sun'], ['quality', 'quality'], ['failures', 'failure-mode'], ['autoCamera', 'auto-camera'], ['sound', 'sound']]) {
@@ -197,6 +204,8 @@ get('launch').addEventListener('click', async () => {
   await rosterReady;
   if (!roster.length || simulation) return;
   const launch = get('launch');
+  const aircraft = roster.find((plane) => plane.id === preferences.aircraft);
+  const map = maps.find((item) => item.id === preferences.map);
   const AudioContext = window.AudioContext || window.webkitAudioContext;
   let context;
   if (preferences.sound && AudioContext) {
@@ -206,21 +215,32 @@ get('launch').addEventListener('click', async () => {
     } catch { /* graphics and physics are independent of audio */ }
   }
   launch.disabled = true;
-  message('Loading aircraft, terrain and physics…');
+  message('');
+  get('loading-sortie').textContent = aircraft.name + ' · ' + map.name;
+  loadingProgress(8, 'Starting the simulator');
+  loadingScreen.showModal();
+  const started = performance.now();
   try {
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     const { startSimulation } = await import('./simulator.js');
     simulation = await startSimulation({
-      aircraft: roster.find((plane) => plane.id === preferences.aircraft),
-      map: maps.find((map) => map.id === preferences.map),
+      aircraft, map,
       options: { ...preferences, tilt: tiltEnabled },
       context,
-      returnToDeck,
+      returnToDeck, onProgress: loadingProgress,
     });
     get('deck').hidden = true;
     get('flight').hidden = false;
+    const renderError = await simulation.ready;
+    if (renderError) throw renderError;
+    get('surface').dataset.loadMs = String(Math.round(performance.now() - started));
+    loadingProgress(100, 'Ready for flight');
+    loadingScreen.close();
     get('surface').focus({ preventScroll: true });
     message('');
   } catch (error) {
+    loadingScreen.close();
+    if (simulation) returnToDeck();
     if (context && context.state !== 'closed') void context.close().catch(() => {});
     console.error(error);
     message('Flight could not start. ' + error.message);

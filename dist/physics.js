@@ -16,6 +16,9 @@ const SCENERY_DEBRIS = 0x00040053;
 const BREACH_DEBRIS = SHARD;
 const GROUND_FILTER = 0x0030;
 const CRATER_FILTER = 0x0020;
+export const TERRAIN_QUERY = 0x00010010;
+const CRATER_QUERY = 0x00010020;
+export const TOWER_QUERY = 0x00010040;
 const ROTATION = { x: 0, y: 0, z: 0, w: 1 };
 let initialized;
 
@@ -39,11 +42,15 @@ class Physics {
     this.world.integrationParameters.maxCcdSubsteps = 2;
     this.queue = new RAPIER.EventQueue(true);
     this.objects = new Map();
-    this.groundCrush = new GroundCrushContact(this, RAPIER, STEP);
+    this.groundCrush = new GroundCrushContact(this, RAPIER, STEP, TERRAIN_QUERY, CRATER_QUERY);
   }
 
   addFixed(shape, position, metadata = {}) {
-    const body = this.world.createRigidBody(RAPIER.RigidBodyDesc.fixed().setTranslation(...position));
+    // Only destructible sections need a rigid body that can be promoted to dynamic.
+    const body = metadata.type === 'section'
+      ? this.world.createRigidBody(RAPIER.RigidBodyDesc.fixed().setTranslation(...position))
+      : undefined;
+    if (!body) shape.setTranslation(...position);
     const ground = metadata.type === 'terrain' || metadata.type === 'crater';
     const groups = metadata.type === 'crater' ? CRATER : ground ? TERRAIN : WORLD;
     shape.setCollisionGroups(groups).setFriction(ground ? (metadata.surface ? .23 : .33) : .62)
@@ -170,12 +177,17 @@ class Physics {
 
   remove(object) {
     this.objects.delete(object.collider.handle);
-    this.world.removeRigidBody(object.body);
+    if (object.body) this.world.removeRigidBody(object.body);
+    else this.world.removeCollider(object.collider, false);
   }
 
   step(onContact, ground) {
+    const start = this.measure ? performance.now() : 0;
     const compliance = ground ? this.groundCrush.step(ground.craft, ground.terrain, ground.time) : [];
+    if (this.measure) this.measure.crush += performance.now() - start;
+    const solverStart = this.measure ? performance.now() : 0;
     this.world.step(this.queue);
+    if (this.measure) this.measure.solver += performance.now() - solverStart;
     if (ground) this.groundCrush.settle();
     const contacts = [...compliance];
     this.queue.drainContactForceEvents((event) => {

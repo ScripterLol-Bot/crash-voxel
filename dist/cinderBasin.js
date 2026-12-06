@@ -1,32 +1,15 @@
 import { CylinderGeometry, MathUtils, Quaternion, Vector3 } from 'three';
 import { ribbon } from './airfield.js';
 import { RAPIER } from './physics.js';
+import { BASIN_RUNWAY_X as runwayX } from './terrainData.js';
 
-const { lerp, smoothstep } = MathUtils;
-const runwayX = -330;
+const { lerp } = MathUtils;
 const runwayY = 46.24;
 const runwayLength = 1900;
-const mesas = [[-1570, 440, 740, 510, 275], [1190, 360, 590, 605, 238],
-  [520, -1690, 650, 570, 305], [-1260, -2080, 700, 540, 198], [1890, -850, 370, 570, 170]];
 
 export function isBasinRunwayContact(point) {
   return Math.abs(point.x - runwayX) <= 26 && Math.abs(point.z) <= runwayLength / 2
     && Math.abs(point.y - runwayY) < 1.4;
-}
-
-export function basinHeight(x, z, noise) {
-  const grade = (1 - smoothstep(Math.abs(x - runwayX), 240, 680)) * (1 - smoothstep(Math.abs(z), 1080, 1570));
-  const washes = 23 * (1 - smoothstep(Math.abs(x - 410 - 210 * Math.sin(z * .0017)), 45, 180));
-  const floor = 35 + 41 * noise(x * .0013, z * .0013) - washes;
-  const erosion = (noise(x * .0038, z * .0038) - .48) * .24;
-  let mesa = 0;
-  for (const [cx, cz, rx, rz, height] of mesas) {
-    const rim = Math.hypot((x - cx) / rx, (z - cz) / rz) + erosion;
-    const shoulder = 1 - smoothstep(rim, .72, 1.25);
-    const cap = 1 - smoothstep(rim, .70, .96);
-    mesa = Math.max(mesa, height * (shoulder * .34 + cap * .66));
-  }
-  return lerp(floor + mesa, 46, grade);
 }
 
 function road(env, points, surfaceLift = .17) {

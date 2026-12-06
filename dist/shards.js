@@ -13,9 +13,7 @@ export class ShardPool {
     const color = new Color();
     this.free = Array.from({ length: capacity }, (_, i) => {
       this.mesh.setColorAt(i, color);
-      const object = physics.addDynamic({ position: new Vector3(), mass: 1,
-        shape: RAPIER.ColliderDesc.cuboid(.5, .5, .5), shard: true, metadata: { type: 'shard' } });
-      return { object, size: new Vector3(), color: new Color(), born: 0 };
+      return { size: new Vector3(), color: new Color(), born: 0 };
     });
     this.mesh.instanceColor.setUsage(DynamicDrawUsage);
     this.active = [];
@@ -28,12 +26,16 @@ export class ShardPool {
   spawn(position, rotation, velocity, spin, size, color, mass, time, wreckage = false, crater) {
     if (!this.free.length) return false;
     const item = this.free.pop();
+    item.object ??= this.physics.addDynamic({ position, mass: 1,
+      shape: RAPIER.ColliderDesc.cuboid(.5, .5, .5), shard: true, metadata: { type: 'shard' } });
     const { body, collider } = item.object;
     item.size.copy(size);
     item.color.set(color);
     item.born = time;
     item.wreckage = wreckage;
     item.settled = false;
+    item.drawnStill = false;
+    item.slot = -1;
     item.crater = crater;
     this.physics.useCrater(item.object, !!crater?.contains(position, 1.1));
     body.setTranslation(position, false);
@@ -57,7 +59,13 @@ export class ShardPool {
   }
 
   sync(time, cameraPosition) {
+    if (!this.active.length) {
+      this.mesh.count = 0;
+      return;
+    }
     let live = 0;
+    let matricesChanged = false;
+    let colorsChanged = false;
     for (const item of this.active) {
       const { body } = item.object;
       const p = body.translation();
@@ -75,16 +83,23 @@ export class ShardPool {
         this.free.push(item);
         continue;
       }
-      const q = body.rotation();
-      this.rotation.set(q.x, q.y, q.z, q.w);
-      this.mesh.setMatrixAt(live, this.matrix.compose(this.position, this.rotation, item.size));
-      this.mesh.setColorAt(live, item.color);
+      const moved = item.slot !== live;
+      if (moved) {
+        item.slot = live;
+        this.mesh.setColorAt(live, item.color);
+        colorsChanged = true;
+      }
+      if (!item.settled || !item.drawnStill || moved) {
+        const q = body.rotation();
+        this.rotation.set(q.x, q.y, q.z, q.w);
+        this.mesh.setMatrixAt(live, this.matrix.compose(this.position, this.rotation, item.size));
+        item.drawnStill = item.settled;
+        matricesChanged = true;
+      }
       this.active[live++] = item;
     }
     this.active.length = this.mesh.count = live;
-    if (live) {
-      this.mesh.instanceMatrix.needsUpdate = true;
-      this.mesh.instanceColor.needsUpdate = true;
-    }
+    if (matricesChanged) this.mesh.instanceMatrix.needsUpdate = true;
+    if (colorsChanged) this.mesh.instanceColor.needsUpdate = true;
   }
 }

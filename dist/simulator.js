@@ -5,7 +5,8 @@ import { uniform } from 'three/tsl';
 import { cloudMaterial, flightPost } from './renderNodes.js';
 import { createPhysics, GRAVITY, orientation, RAPIER, STEP, vec } from './physics.js';
 import { Aerodynamics } from './aerodynamics.js';
-import { loadAircraft } from './aircraft.js';
+import { loadAircraft, loadAircraftModel } from './aircraft.js';
+import { prepareTerrain } from './terrainData.js';
 import { loadSceneryKit } from './sceneryDetails.js';
 import { Environment, spawnFor } from './destructibleWorld.js';
 import { FlightParticles } from './particles.js';
@@ -141,7 +142,7 @@ function displayParts(craft) {
   }
 }
 
-export async function startSimulation({ aircraft, map, options, context, returnToDeck }) {
+export async function startSimulation({ aircraft, map, options, context, returnToDeck, onProgress = () => {} }) {
   const previousCanvas = get('surface');
   const canvas = previousCanvas.cloneNode(false);
   const flight = get('flight');
@@ -178,10 +179,14 @@ export async function startSimulation({ aircraft, map, options, context, returnT
   const otherVelocity = new T.Vector3();
   const events = new AbortController();
   let sortie, stopped, building, frame, requested, contextLost;
+  let firstFrame;
+  const ready = new Promise((resolve) => { firstFrame = resolve; });
   const pendingFrames = [];
   let visualElapsed = 0, resolutionScale = 1, framePressure = 0, lastResize = 0;
   const diagnostics = new URLSearchParams(location.search).has('perf');
-  let stats = { since: 0, frames: 0, submitted: 0, blocked: 0, physics: 0, visual: 0, gpu: 0, steps: 0 };
+  const emptyStats = () => ({ since: 0, frames: 0, submitted: 0, blocked: 0, physics: 0, visual: 0,
+    gpu: 0, steps: 0, solver: 0, crush: 0, flight: 0, impacts: 0 });
+  let stats = emptyStats();
   let lastFrame = 0, accumulated = 0, t = 0, load = 1, hudTimer = 0, cameraMode = 0, shake = 0;
   let paused = false, slow = false, automatic = 0, tracking, oldVelocity, impactLocation, impactCamera;
   let displayedSlow, displayedPause;
@@ -256,16 +261,25 @@ export async function startSimulation({ aircraft, map, options, context, returnT
       const scene = new T.Scene();
       const next = { scene };
       try {
+        const prepareMaterial = () => {};
+        const progress = sortie ? () => {} : onProgress;
+        progress(22, 'Loading aircraft and map assets');
+        const terrainJob = prepareTerrain(map.id, graphics.economy ? 2 : 1);
+        const [kit, model] = await Promise.all([loadSceneryKit(prepareMaterial), loadAircraftModel(aircraft)]);
+        progress(49, 'Preparing terrain');
+        const terrainData = await terrainJob;
+        progress(67, 'Building terrain and scenery');
+        await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
         next.physics = await createPhysics();
         next.light = lighting(scene, camera, renderer, options.sun, map.id, graphics);
-        const prepareMaterial = () => {};
         next.effects = new FlightParticles(scene, audio, majorImpact, graphics.economy);
-        const kit = await loadSceneryKit(prepareMaterial);
         next.environment = new Environment({ map: map.id, scene, physics: next.physics,
           prepareMaterial, effects: next.effects, sun: next.light.sun, lowQuality: graphics.economy,
-          terrainQuality: graphics.terrain, waterQuality: graphics.water, kit });
+          terrainQuality: graphics.terrain, waterQuality: graphics.water, kit, terrainData });
+        progress(84, 'Assembling the aircraft');
+        await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
         next.craft = await loadAircraft({ scene, physics: next.physics, spec: aircraft, spawn: spawnFor(map.id),
-          prepareMaterial, effects: next.effects, lowQuality: graphics.economy, onEvent: (event) => report.record(event) });
+          prepareMaterial, effects: next.effects, lowQuality: graphics.economy, onEvent: (event) => report.record(event), model });
         next.aero = new Aerodynamics(next.craft, options.weather === 'gusty', map.id);
         next.failures = new FlightFailures(next.craft, options.failures, updateFailures);
       } catch (error) {
@@ -287,7 +301,7 @@ export async function startSimulation({ aircraft, map, options, context, returnT
       post?.setSize(canvas.width, canvas.height);
       t = hudTimer = accumulated = shake = automatic = 0;
       visualElapsed = 0;
-      stats = { since: 0, frames: 0, submitted: 0, blocked: 0, physics: 0, visual: 0, gpu: 0, steps: 0 };
+      stats = emptyStats();
       load = 1;
       oldVelocity = impactLocation = impactCamera = breachFace = undefined;
       paused = slow = false;
@@ -387,6 +401,7 @@ export async function startSimulation({ aircraft, map, options, context, returnT
   }
 
   function simulate(command) {
+    const stepStart = diagnostics ? performance.now() : 0;
     const { craft, aero, environment, physics, effects } = sortie;
     sortie.failures.tick(t);
     craft.actuate(command, STEP);
@@ -394,11 +409,13 @@ export async function startSimulation({ aircraft, map, options, context, returnT
     craft.entryForward = entryForward.copy(FORWARD).applyQuaternion(tracking.rotation);
     craft.suspension(environment, command);
     craft.compressGroundSeams(t, STEP);
-    for (const { object } of environment.fragments) {
-      if (object.body.isSleeping()) continue;
-      object.body.resetForces(false);
-      object.body.resetTorques(false);
-      environment.buoyancy(object);
+    if (environment.water) {
+      for (const { object } of environment.fragments) {
+        if (object.body.isSleeping()) continue;
+        object.body.resetForces(false);
+        object.body.resetTorques(false);
+        environment.buoyancy(object);
+      }
     }
     for (const part of craft.parts) {
       if (part.retired) continue;
@@ -407,11 +424,18 @@ export async function startSimulation({ aircraft, map, options, context, returnT
       part.entrySpin.copy(body.angvel());
       part.entryCenter.copy(body.worldCom());
       part.entryPointSpeed = part.entryVelocity.length() + part.entrySpin.length() * part.contactRadius;
-      if (!body.isSleeping()) environment.buoyancy(part.physics);
+      if (environment.water && (part.entryCenter.y <= 17 || environment.waterContact.has(body.handle)) && !body.isSleeping()) {
+        environment.buoyancy(part.physics, part.entryCenter);
+      }
       if (!part.waterImpact) continue;
       craft.hit(part, part.waterImpact.impulse, part.waterImpact.splash, t, true,
         { velocity: part.waterImpact.velocity, normal: UP });
       part.waterImpact = undefined;
+    }
+    const impactStart = diagnostics ? performance.now() : 0;
+    if (diagnostics) {
+      stats.flight += impactStart - stepStart;
+      physics.measure = stats;
     }
     environment.damage.breach?.ahead(craft, t);
     physics.step(onContact, { craft, terrain: environment, time: t });
@@ -443,6 +467,7 @@ export async function startSimulation({ aircraft, map, options, context, returnT
       }
     }
     t += STEP;
+    if (diagnostics) stats.impacts += performance.now() - impactStart;
   }
 
   function trackCamera(dt) {
@@ -580,7 +605,7 @@ export async function startSimulation({ aircraft, map, options, context, returnT
       + (aircraft.special === 'canopy' && !craft.byId.get('canopy').attached ? '  /  CANOPY OFF' : '');
     audio.update({ rpm: aero.rpm, speed: velocity.length(), cockpit: cameraMode === 2,
       health: craft.wrecked ? 0 : craft.runningEngines / aircraft.engines,
-      paused: paused || failureDialog.open, slowed: slow || automatic > 0 });
+      paused: Boolean(firstFrame) || paused || failureDialog.open, slowed: slow || automatic > 0 });
   }
 
   function loop(now) {
@@ -594,15 +619,22 @@ export async function startSimulation({ aircraft, map, options, context, returnT
       if (stopped) return;
     }
     const command = control.sample(dt);
-    const stoppedTime = paused || building || contextLost || failureDialog.open;
+    const stoppedTime = firstFrame || paused || building || contextLost || failureDialog.open;
     if (automatic > 0 && !stoppedTime) automatic = Math.max(0, automatic - dt);
     updateButtons();
     const simTime = (stoppedTime ? 0 : dt) * (slow || automatic > 0 ? .25 : 1);
     // Drop excess elapsed time and retain only the fraction of an unconsumed fixed step.
     accumulated = Math.min(accumulated + simTime, STEP * maxSteps);
-    const steps = Math.min(maxSteps, Math.floor(accumulated / STEP + 1e-8));
-    const physicsStart = diagnostics ? performance.now() : 0;
-    for (let i = 0; i < steps; i++) simulate(command);
+    const due = stoppedTime ? 0 : Math.min(maxSteps, Math.floor(accumulated / STEP + 1e-8));
+    const physicsStart = diagnostics || graphics.economy ? performance.now() : 0;
+    let steps = 0;
+    while (steps < due) {
+      simulate(command);
+      steps++;
+      // Yield after an expensive impact step so the next frame can show damage
+      // and accept input. The following frame resumes with a full 120 Hz step.
+      if (graphics.economy && steps < due && performance.now() - physicsStart >= 8) break;
+    }
     const elapsed = steps * STEP;
     accumulated = Math.max(0, accumulated - elapsed);
     if (diagnostics) { stats.physics += performance.now() - physicsStart; stats.steps += steps; }
@@ -629,8 +661,17 @@ export async function startSimulation({ aircraft, map, options, context, returnT
       sortie.light.update?.(t);
       sortie.effects.update(visualElapsed, camera);
       visualElapsed = 0;
-      if (post) post.process.render();
-      else renderer.render(sortie.scene, camera);
+      try {
+        if (post) post.process.render();
+        else renderer.render(sortie.scene, camera);
+      } catch (error) {
+        if (!firstFrame) throw error;
+        firstFrame(error);
+        firstFrame = undefined;
+        return;
+      }
+      firstFrame?.();
+      firstFrame = undefined;
       if (diagnostics) { stats.visual += performance.now() - visualStart; stats.submitted++; }
       if (graphics.economy || diagnostics) {
         const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
@@ -660,10 +701,15 @@ export async function startSimulation({ aircraft, map, options, context, returnT
         canvas.dataset.performance = JSON.stringify({ profile: graphics.profile, msaa,
           pixels: canvas.width * canvas.height, fps: Math.round(stats.submitted * 1000 / (now - stats.since)),
           physicsMs: +(stats.physics / Math.max(1, stats.steps)).toFixed(2),
+          solverMs: +(stats.solver / Math.max(1, stats.steps)).toFixed(2),
+          crushMs: +(stats.crush / Math.max(1, stats.steps)).toFixed(2),
+          flightMs: +(stats.flight / Math.max(1, stats.steps)).toFixed(2),
+          impactsMs: +(Math.max(0, stats.impacts - stats.solver - stats.crush) / Math.max(1, stats.steps)).toFixed(2),
+          drawCalls: renderer.info.render.drawCalls,
           renderCpuMs: +(stats.visual / Math.max(1, stats.submitted)).toFixed(2),
           gpuWaitMs: +(stats.gpu / Math.max(1, stats.submitted)).toFixed(2),
           blocked: +(stats.blocked / stats.frames).toFixed(2) });
-        stats = { since: now, frames: 0, submitted: 0, blocked: 0, physics: 0, visual: 0, gpu: 0, steps: 0 };
+        stats = { ...emptyStats(), since: now };
       }
     }
     frame = requestAnimationFrame(loop);
@@ -682,6 +728,7 @@ export async function startSimulation({ aircraft, map, options, context, returnT
     post?.dispose();
     for (const { sync } of pendingFrames) gl.deleteSync(sync);
     renderer.dispose();
+    gl.getExtension('WEBGL_lose_context')?.loseContext();
   }
 
   try {
@@ -697,6 +744,8 @@ export async function startSimulation({ aircraft, map, options, context, returnT
       contextLost = true;
       pendingFrames.length = 0;
       paused = true;
+      firstFrame?.(new Error('WebGL 2 context was lost during loading.'));
+      firstFrame = undefined;
       setAlert('GRAPHICS CONTEXT LOST · RETURN TO FLIGHT DECK');
     }, { signal: events.signal });
     for (const [id, action] of [['camera-btn', 'camera'], ['slow-btn', 'slow'], ['pause-btn', 'pause'],
@@ -713,11 +762,12 @@ export async function startSimulation({ aircraft, map, options, context, returnT
     }
     resize();
     await buildSortie();
+    onProgress(94, 'Rendering the first frame');
     canvas.dataset.graphicsBackend = 'WebGL 2';
     canvas.dataset.msaa = String(msaa);
     canvas.dataset.requestedMsaa = String(graphics.msaa);
     frame = requestAnimationFrame(loop);
-    return { dispose };
+    return { dispose, ready };
   } catch (error) {
     dispose();
     throw error;

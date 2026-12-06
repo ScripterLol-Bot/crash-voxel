@@ -5,7 +5,7 @@ import {
   SRGBColorSpace, Vector3,
 } from 'three';
 import { GRAVITY, RAPIER, orientation, vec } from './physics.js';
-import { FIELD_LEVEL, buildHarborAirport, ribbon } from './airfield.js';
+import { buildHarborAirport, ribbon } from './airfield.js';
 import { SceneryDamage } from './sceneryDamage.js';
 import { buildHarborScenery } from './harborScenery.js';
 import { GroundCrater } from './groundCrater.js';
@@ -13,107 +13,17 @@ import { terrainColor, waterMaterial } from './renderNodes.js';
 import { partitionSurface } from './terrainSurface.js';
 import { uniform } from 'three/tsl';
 
-import { basinHeight, buildCinderBasin } from './cinderBasin.js';
-import { SceneryTiles, buildJayaHeights, cityCanal, populateScenery } from './sceneryDetails.js';
+import { buildCinderBasin } from './cinderBasin.js';
+import { SceneryTiles, addScenerySites, buildJayaHeights, populateScenery } from './sceneryDetails.js';
 import { SkidMarks } from './groundImpact.js';
 
-const { clamp, lerp } = MathUtils;
-const HALF = 9200;
-const CUTS = 470;
+import { buildTerrainData, coastLine, CUTS, fbm, HALF, hash, river, smooth, valley } from './terrainData.js';
+
+const { clamp } = MathUtils;
 const SEA = 0;
 const flotation = { body: 1.55, wing: 1.15, engine: .55, gear: .43 };
 const waterResistance = { body: 1, wing: 1.25, engine: .76, gear: .69 };
 const UNIT_ROTATION = new Quaternion();
-const smooth = (a, b, value) => {
-  const u = clamp((value - a) / (b - a), 0, 1);
-  return u * u * (3 - 2 * u);
-};
-const hash = (x, z) => {
-  const n = Math.imul(x, 374761393) + Math.imul(z, 668265263) | 0;
-  return ((Math.imul(n ^ n >>> 13, 1274126177) ^ n >>> 16) >>> 0) / 4294967295;
-};
-function noise(x, z) {
-  const i = Math.floor(x);
-  const j = Math.floor(z);
-  return lerp(lerp(hash(i, j), hash(i + 1, j), smooth(0, 1, x - i)),
-    lerp(hash(i, j + 1), hash(i + 1, j + 1), smooth(0, 1, x - i)), smooth(0, 1, z - j));
-}
-const fbm = (x, z) => {
-  let result = 0;
-  let amplitude = .54;
-  for (let i = 0; i < 6; i++) {
-    result += amplitude * noise(x, z);
-    x = x * 2.04 + 31;
-    z = z * 2.12 - 70;
-    amplitude *= .48;
-  }
-  return result;
-};
-const coastLine = (z) => 825 + Math.sin(z * .00081) * 160 + Math.cos(z * .00146) * 85;
-const river = (z) => -1130 + 180 * Math.sin(z * .00116);
-const valley = (z) => 276 * Math.sin(z * .0011) + 135 * Math.sin(z * .00232);
-
-function terrainHeight(map, x, z) {
-  if (map === 'jaya') {
-    const outer = smooth(2170, 4930, Math.hypot(x * .91, z + 280));
-    const city = 18.5 + 77 * outer * fbm(x * .00069, z * .00083);
-    return city - 3.4 * (1 - smooth(34, 79, Math.abs(x - cityCanal(z))));
-  }
-  if (map === 'basin') return basinHeight(x, z, fbm);
-  if (map === 'coast') {
-    const shore = coastLine(z) - x;
-    const depth = lerp(-130, -10, smooth(-465, -24, shore));
-    const inland = 5 + 106 * fbm(x * .0008, z * .0008);
-    const elevation = lerp(depth, inland, smooth(-29, 245, shore));
-    const graded = (1 - smooth(487, 672, Math.abs(x + 400))) * (1 - smooth(2090, 2370, Math.abs(z)));
-    return lerp(elevation, FIELD_LEVEL, graded);
-  }
-  if (map === 'city') {
-    const shoreline = Math.abs(x - river(z));
-    const streets = lerp(12.25, 8 + 16 * fbm(x * .002, z * .002), smooth(2200, 4100, Math.hypot(x, z)));
-    return lerp(-68, streets, smooth(194, 287, shoreline));
-  }
-  const distance = Math.abs(x - valley(z));
-  const valleyFloor = 122 + z * .013 + 54 * fbm(x * .002, z * .002);
-  const saddle = .60 + .40 * noise(x * .00068 + 17, z * .00123 + 27);
-  const ridge = 1 - Math.abs(2 * fbm(x * .00132 + 2, z * .00106 - 4) - 1);
-  const arête = Math.sin(z * .0026 + x * .0012) * .5 + .5;
-  const sheer = smooth(145, 1250, distance);
-  const peaks = 2180 * ridge ** 3.7 * saddle + 330 * arête * noise(x * .0031, z * .0021);
-  const ravines = 97 * (1 - Math.abs(2 * noise(x * .007, z * .005) - 1));
-  return valleyFloor + sheer * (peaks + ravines) - 23 * (1 - smooth(10, 106, distance));
-}
-
-function terrainTint(map, x, y, z, slope) {
-  const mottled = fbm(x / 120, z / 120);
-  if (map === 'jaya') {
-    const outer = smooth(1400, 3480, Math.hypot(x, z));
-    const grass = new Color('#587158').lerp(new Color('#395849'), mottled * .66);
-    const ground = new Color('#777768').lerp(new Color('#8b8063'), mottled);
-    return ground.lerp(grass, .27 + outer * .73);
-  }
-  if (map === 'basin') {
-    const band = Math.sin(y * .135 + mottled * 2.4) * .5 + .5;
-    return new Color('#d7b583').lerp(new Color('#8c5037'), smooth(54, 174, y) * (.6 + band * .36))
-      .lerp(new Color('#6d4b3b'), smooth(.35, 1.08, slope) * .37);
-  }
-  if (map === 'alpine') {
-    const stratum = .5 + .5 * Math.sin(y * .026 + x * .006 + z * .002 + mottled * 4);
-    const rock = new Color('#504e4b').lerp(new Color('#8b8b88'), mottled * .53 + stratum * .27);
-    const alpine = new Color('#394e35').lerp(rock, smooth(430, 980, y));
-    const snow = smooth(720 + mottled * 220, 1410, y) * (1 - smooth(.35, 1.31, slope));
-    const gravel = smooth(.41, .68, mottled) * (1 - smooth(218, 390, y));
-    return alpine.lerp(new Color('#858373'), gravel * .36).lerp(new Color('#e8edf5'), snow);
-  }
-  if (y < 4) return new Color('#a69973').lerp(new Color('#46534b'), smooth(-30, 3, y));
-  const colors = map === 'city' ? ['#333a41', '#596366'] : ['#384735', '#697d50'];
-  const tint = new Color(colors[0]).lerp(new Color(colors[1]), mottled);
-  const patchwork = fbm(x * .00145, z * .00197);
-  if (map === 'coast') tint.lerp(new Color('#88815d'), smooth(.40, .66, patchwork) * .65);
-  if (map === 'city') tint.lerp(new Color('#536044'), smooth(1300, 2600, Math.hypot(x, z)) * (.64 + mottled * .35));
-  return tint;
-}
-
 function terrainMaps() {
   const size = 512;
   const color = new Uint8Array(size * size * 4);
@@ -154,8 +64,8 @@ export const spawnFor = (map) => ({
 
 export class Environment {
   constructor({ map, scene, physics, prepareMaterial, effects, sun, kit, lowQuality = false,
-    terrainQuality = lowQuality ? 0 : 2, waterQuality = lowQuality ? 0 : 2 }) {
-    Object.assign(this, { map, scene, physics, prepareMaterial, effects, sun, lowQuality, terrainQuality, waterQuality, kit });
+    terrainQuality = lowQuality ? 0 : 2, waterQuality = lowQuality ? 0 : 2, terrainData }) {
+    Object.assign(this, { map, scene, physics, prepareMaterial, effects, sun, lowQuality, terrainQuality, waterQuality, kit, terrainData });
     this.time = 0;
     this.sections = [];
     this.fragments = [];
@@ -173,6 +83,7 @@ export class Environment {
     if (map === 'basin') buildCinderBasin(this, hash);
     if (map === 'jaya') buildJayaHeights(this, hash);
     else populateScenery(this, hash, coastLine, river, valley);
+    addScenerySites(this);
     this.damage.towers?.commit();
     this.commitBatches();
   }
@@ -198,41 +109,14 @@ export class Environment {
   }
 
   makeTerrain() {
-    const count = CUTS + 1;
-    const detail = this.lowQuality ? 2 : 1;
-    const renderTriangles = detail === 2 ? new Uint32Array((CUTS / 2) ** 2 * 6) : null;
-    const vertices = new Float32Array(count * count * 3);
-    const colors = new Float32Array(vertices.length);
-    const uv = new Float32Array(count * count * 2);
-    const triangles = new Uint32Array(CUTS * CUTS * 6);
-    const step = HALF * 2 / CUTS;
-    for (let j = 0; j < count; j++) {
-      for (let i = 0; i < count; i++) {
-        const x = i * step - HALF;
-        const z = j * step - HALF;
-        const y = terrainHeight(this.map, x, z);
-        const a = i + j * count;
-        vertices.set([x, y, z], a * 3);
-        if (i % detail === 0 && j % detail === 0) {
-          const slope = Math.hypot(terrainHeight(this.map, x + 18, z) - y, terrainHeight(this.map, x, z + 18) - y) / 18;
-          const color = terrainTint(this.map, x, y, z, slope);
-          color.toArray(colors, a * 3);
-          uv.set([x / 178, z / 178], a * 2);
-          if (renderTriangles && i < CUTS && j < CUTS) {
-            const nextRow = a + count * 2;
-            renderTriangles.set([a, nextRow, a + 2, a + 2, nextRow, nextRow + 2], (i / 2 + j * CUTS / 4) * 6);
-          }
-        }
-        if (i === CUTS || j === CUTS) continue;
-        triangles.set([a, a + count, a + 1, a + 1, a + count, a + count + 1], (i + j * CUTS) * 6);
-      }
-    }
+    const { count, detail, step, vertices, colors, uv, triangles, renderTriangles, normals } =
+      this.terrainData ?? buildTerrainData(this.map, this.lowQuality ? 2 : 1);
+    this.terrainData = undefined;
     const terrain = new BufferGeometry();
     terrain.setAttribute('position', new BufferAttribute(vertices, 3));
     terrain.setAttribute('color', new BufferAttribute(colors, 3));
     terrain.setAttribute('uv', new BufferAttribute(uv, 2));
-    terrain.setIndex(new BufferAttribute(renderTriangles ?? triangles, 1));
-    terrain.computeVertexNormals();
+    terrain.setAttribute('normal', new BufferAttribute(normals, 3));
     const material = new MeshStandardNodeMaterial({ vertexColors: true, roughness: .96,
       ...(this.terrainQuality === 0 ? {} : terrainMaps()) });
     this.prepareMaterial(material);
@@ -338,10 +222,9 @@ export class Environment {
 
   isSubmerged(point) { return !!this.water && this.height(point.x, point.z) < -.32 && point.y < this.waterLevel(point.x, point.z); }
 
-  buoyancy(object) {
+  buoyancy(object, center = vec(object.body.worldCom())) {
     if (!this.water) return;
     const body = object.body;
-    const center = vec(body.worldCom());
     if (center.y > 17 || this.height(center.x, center.z) > -.55) {
       this.waterContact.delete(body.handle);
       return;
@@ -411,7 +294,15 @@ export class Environment {
 
   box(position, size, color, kind) {
     this.unitBox ??= new BoxGeometry(1, 1, 1);
-    this.batch('box' + color + kind, this.unitBox, this.material(color, kind), position, size);
+    if (kind === 'glass' || kind === 'light') {
+      this.batch('box' + kind, this.unitBox, this.material(color, kind), position, size);
+      return;
+    }
+    // Plain painted surfaces have identical BRDFs and differ only in tint.
+    const material = this.material('#ffffff');
+    const palette = this.boxColors ??= new Map();
+    if (!palette.has(color)) palette.set(color, new Color(color));
+    this.tiles.add('painted boxes', this.unitBox, material, position, size, UNIT_ROTATION, Infinity, palette.get(color));
   }
 
   commitBatches() {

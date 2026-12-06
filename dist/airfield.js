@@ -3,7 +3,7 @@ import {
   Mesh, MeshStandardNodeMaterial, PlaneGeometry, SRGBColorSpace, Vector3,
 } from 'three';
 import { partitionSurface } from './terrainSurface.js';
-export const FIELD_LEVEL = 7;
+import { FIELD_LEVEL } from './terrainData.js';
 const PAVE = FIELD_LEVEL + .07;
 const RUNWAY_X = -103;
 const TAXI_X = -274;

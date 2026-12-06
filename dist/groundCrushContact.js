@@ -5,11 +5,15 @@ const down = new Vector3(0, -1, 0);
 const forward = new Vector3(0, 0, -1);
 
 export class GroundCrushContact {
-  constructor(physics, rapier, step) {
+  constructor(physics, rapier, step, terrainQuery, craterQuery) {
     this.physics = physics;
     this.rapier = rapier;
     this.dt = step;
     this.active = new Map();
+    this.terrainQuery = terrainQuery;
+    this.craterQuery = craterQuery;
+    this.impulse = new Vector3();
+    this.shift = new Vector3();
   }
 
   refresh(craft, terrain, time) {
@@ -34,11 +38,9 @@ export class GroundCrushContact {
       const rotation = collider.rotation();
       const start = collider.translation();
       const craterOnly = craft.groundEntry?.crater?.contains(start, 1.05);
+      const query = craterOnly ? this.craterQuery : this.terrainQuery;
       const candidate = world.castShape(start, rotation, velocity, collider.shape, .015, this.dt * 1.12, true,
-        this.rapier.QueryFilterFlags.ONLY_FIXED, undefined, collider, body, (candidateCollider) => {
-          const kind = this.physics.objects.get(candidateCollider.handle)?.type;
-          return kind === (craterOnly ? 'crater' : 'terrain');
-        });
+        this.rapier.QueryFilterFlags.ONLY_FIXED, query, collider, body);
       if (!candidate) continue;
       const normal = new Vector3().copy(candidate.normal1);
       const closing = -velocity.dot(normal);
@@ -52,7 +54,7 @@ export class GroundCrushContact {
       const attitude = forward.clone().applyQuaternion(rotation);
       const plow = part.id === 'nose' && -attitude.dot(normal) > .43 && closing / velocity.length() > .44;
       const state = { point, normal, anchor, stroke, closing, compressed: 0, work: 0, lastStroke: time, started: time,
-        surface: this.physics.objects.get(candidate.collider.handle), plow, lifted: false };
+        surface: this.physics.objects.get(candidate.collider.handle), query, plow, lifted: false };
       this.active.set(part, state);
       this.physics.setCompliantGround(part.physics, true);
     }
@@ -66,11 +68,10 @@ export class GroundCrushContact {
       const { body, collider } = part.physics;
       const pose = new Quaternion().copy(collider.rotation());
       const anchor = state.anchor.clone().applyQuaternion(pose).add(collider.translation());
-      const land = (candidate) => this.physics.objects.get(candidate.handle)?.type === state.surface.type;
       const origin = anchor.clone().addScaledVector(down, -state.stroke - 3.5);
       const ray = new this.rapier.Ray(origin, down);
       const hit = this.physics.world.castRayAndGetNormal(ray, state.stroke * 2 + 9, false,
-        this.rapier.QueryFilterFlags.ONLY_FIXED, undefined, collider, body, land);
+        this.rapier.QueryFilterFlags.ONLY_FIXED, state.query, collider, body);
       if (!hit) {
         this.release(part);
         continue;
@@ -105,7 +106,7 @@ export class GroundCrushContact {
         // overlap correction. Until then the folded contact carries a local
         // reaction and can lever the fuselage down instead of suspending it.
         const probe = this.physics.world.castShape(collider.translation(), pose, down, collider.shape, .012, .17, true,
-          this.rapier.QueryFilterFlags.ONLY_FIXED, undefined, collider, body, land);
+          this.rapier.QueryFilterFlags.ONLY_FIXED, state.query, collider, body);
         if (!probe || probe.time_of_impact > .014) {
           this.release(part);
           continue;
@@ -151,7 +152,7 @@ export class GroundCrushContact {
         const drag = Math.min(tangentSpeed, dv * (state.plow ? .27 : normalSpeed > 3 ? .075 : .40));
         const change = normal.clone().multiplyScalar(dv);
         if (tangentSpeed > 0) change.addScaledVector(tangent, -drag / tangentSpeed);
-        for (const member of members) member.physics.body.applyImpulse(change.clone().multiplyScalar(member.physics.mass), true);
+        for (const member of members) member.physics.body.applyImpulse(this.impulse.copy(change).multiplyScalar(member.physics.mass), true);
         if (state.plow) {
           // Spend extra tangential work at the nose; the rest of the airframe
           // can still carry forward into the shortening joints.
@@ -170,7 +171,7 @@ export class GroundCrushContact {
         // A positional overlap correction does not turn into upward momentum.
         for (const member of members) {
           const other = member.physics.body;
-          other.setTranslation(new Vector3().copy(other.translation()).addScaledVector(normal, correction), true);
+          other.setTranslation(this.shift.copy(other.translation()).addScaledVector(normal, correction), true);
         }
         correctionBudget -= correction;
       }
@@ -193,12 +194,12 @@ export class GroundCrushContact {
       let response = 0, mass = 0;
       for (const member of members) {
         mass += member.physics.mass;
-        response += new Vector3().copy(member.physics.body.linvel()).dot(normal) * member.physics.mass;
+        response += normal.dot(member.physics.body.linvel()) * member.physics.mass;
       }
       const rebound = response / mass - reboundLimit;
       if (rebound <= 0) continue;
       for (const member of members) {
-        member.physics.body.applyImpulse(normal.clone().multiplyScalar(-rebound * member.physics.mass), true);
+        member.physics.body.applyImpulse(this.impulse.copy(normal).multiplyScalar(-rebound * member.physics.mass), true);
       }
     }
   }

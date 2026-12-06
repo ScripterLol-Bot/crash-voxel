@@ -20,21 +20,21 @@ export function airDensity(altitude) {
     : .36392 * Math.exp(-(h - 11000) / 6342);
 }
 
-export function windAt(position, time, gusty, map) {
+export function windAt(position, time, gusty, map, out = new Vector3()) {
   const phase = position.x * .0034 + position.z * .0041;
   const lift = map === 'alpine' ? 1.55 : 1;
   const gust = gusty ? 1 : .21;
   const shear = Math.tanh((position.y - 360) / 190);
-  return new Vector3(
+  return out.set(
     gust * (3.8 + 6.5 * shear + 3.4 * Math.sin(phase + time * 1.47)),
     gust * lift * (2.4 * Math.sin(phase * 1.2 - time * 1.2) + Math.cos(position.z * .012 + time * 2.4)),
     gust * (-2.6 - 4.4 * shear + 3.3 * Math.sin(phase * .68 - time * .71)),
   );
 }
 
-function crossflowForce(relative, axis, lift, drag) {
-  const flow = relative.clone().normalize();
-  return new Vector3().crossVectors(axis, flow).normalize().multiplyScalar(lift).addScaledVector(flow, -drag);
+function crossflowForce(flow, axis, lift, drag, out) {
+  flow.normalize();
+  return out.crossVectors(axis, flow).normalize().multiplyScalar(lift).addScaledVector(flow, -drag);
 }
 
 export class Aerodynamics {
@@ -47,6 +47,12 @@ export class Aerodynamics {
     this.indicated = 0;
     this.mach = 0;
     this.stall = false;
+    this.point = new Vector3();
+    this.flow = new Vector3();
+    this.wind = new Vector3();
+    this.force = new Vector3();
+    this.direction = new Vector3();
+    this.arm = new Vector3();
     this.aspect = aircraft.spec.span ** 2 / aircraft.spec.area;
     const spec = aircraft.spec;
     const center = aircraft.parts.reduce((sum, part) => sum + part.mass * part.physics.body.worldCom().z, 0) / spec.mass;
@@ -67,7 +73,7 @@ export class Aerodynamics {
     const position = vec(root.translation());
     const rotation = orientation(root);
     const inverse = rotation.clone().invert();
-    const relative = vec(root.linvel()).sub(windAt(position, time, this.gusty, this.map)).applyQuaternion(inverse);
+    const relative = vec(root.linvel()).sub(windAt(position, time, this.gusty, this.map, this.wind)).applyQuaternion(inverse);
     const angular = vec(root.angvel()).applyQuaternion(inverse);
     const density = airDensity(position.y);
     const speed = relative.length();
@@ -95,27 +101,28 @@ export class Aerodynamics {
       }
     }
     for (const part of craft.parts) {
+      if (part.retired) continue;
       const body = part.physics.body;
-      const point = vec(body.worldCom());
-      if (part.retired || body.isSleeping()) continue;
-      const flow = vec(body.linvel()).sub(windAt(point, time, this.gusty, this.map));
+      if (body.isSleeping()) continue;
+      const point = this.point.copy(body.worldCom());
+      const flow = this.flow.copy(body.linvel()).sub(windAt(point, time, this.gusty, this.map, this.wind));
       const v = flow.length();
       if (!part.attached || craft.wrecked) {
         if (point.y < -10 || v < .05) continue;
         const rotation = orientation(body);
-        const direction = flow.clone().divideScalar(v).applyQuaternion(rotation.clone().invert());
+        const direction = this.direction.copy(flow).divideScalar(v).applyQuaternion(rotation.clone().invert());
         const { x, y, z } = part.size;
         const area = Math.abs(direction.x) * y * z + Math.abs(direction.y) * x * z + Math.abs(direction.z) * x * y;
         const drag = Math.min(.36 * airDensity(point.y) * v * v * area, body.mass() * 24);
         // The broad face catches air off center as the wreckage tumbles.
-        const arm = new Vector3(x * .08, 0, z * .11).applyQuaternion(rotation);
+        const arm = this.arm.set(x * .08, 0, z * .11).applyQuaternion(rotation);
         body.addForceAtPoint(flow.multiplyScalar(-drag / v), point.add(arm), false);
         continue;
       }
       const local = flow.applyQuaternion(inverse);
       const health = .12 + part.health ** 1.2 * .88;
       const partialQ = .5 * airDensity(point.y) * v * v;
-      let force = new Vector3();
+      const force = this.force.set(0, 0, 0);
       if (part.role === 'wing') {
         const side = Math.sign(part.offset.x);
         const fraction = wingFraction(part);
@@ -131,20 +138,20 @@ export class Aerodynamics {
         const induced = coefficient ** 2 / (Math.PI * this.aspect * .80) * (1 - cushion * .43);
         const drag = .0165 + induced + craft.flaps * .051 + craft.airbrake * .184
           + part.separation * (.14 + .46 * Math.sin(deflected) ** 2) + sonicDrag;
-        force = crossflowForce(local, RIGHT, partialQ * spec.area * fraction * coefficient,
-          partialQ * spec.area * fraction * drag);
+        crossflowForce(local, RIGHT, partialQ * spec.area * fraction * coefficient,
+          partialQ * spec.area * fraction * drag, force);
       } else if (part.role === 'stabilizer') {
         const alpha = Math.atan2(-local.y, -local.z);
         const stabilizingAlpha = clamp(alpha - this.alpha * .33, -.64, .64);
         const elevator = craft.elevator * .98;
         const coefficient = clamp(this.tailTrim + 4.48 * stabilizingAlpha - elevator - .044 * craft.flaps, -1.18, 1.18);
-        force = crossflowForce(local, RIGHT, (partialQ + slipstream) * spec.area * .078 * coefficient * health,
-          partialQ * spec.area * .078 * (.019 + coefficient ** 2 * .075));
+        crossflowForce(local, RIGHT, (partialQ + slipstream) * spec.area * .078 * coefficient * health,
+          partialQ * spec.area * .078 * (.019 + coefficient ** 2 * .075), force);
       } else if (part.role === 'fin') {
         const beta = Math.atan2(local.x, Math.max(1, -local.z));
         const tailLoad = clamp(-beta * 2.65 - craft.rudder * .64, -1.3, 1.3);
         const sideArea = spec.area * (spec.id === 'vortex' ? .047 : .10);
-        force = new Vector3(tailLoad * partialQ * sideArea * health, 0, partialQ * sideArea * .018);
+        force.set(tailLoad * partialQ * sideArea * health, 0, partialQ * sideArea * .018);
       } else if (part.role === 'engine') {
         const boost = spec.id === 'vortex' ? 1 + .34 * mix(.82, 1, this.rpm) : 1;
         const lapse = Math.pow(density / AIR_AT_SEA_LEVEL, spec.prop ? .87 : .62);
@@ -154,7 +161,7 @@ export class Aerodynamics {
         const wash = part.burning ? .40 : 1;
         force.copy(FORWARD).multiplyScalar(thrust * health * wash);
         const windmillDrag = part.flameout ? (spec.prop ? .24 : .10) : part.failed && spec.prop ? .17 : 0;
-        force.addScaledVector(local.clone().normalize(), -partialQ * part.dragArea * (.24 + (1 - health) * .36 + windmillDrag));
+        force.addScaledVector(local.normalize(), -partialQ * part.dragArea * (.24 + (1 - health) * .36 + windmillDrag));
       } else if (part.role !== 'gear' || craft.gear > .2) {
         const form = part.role === 'gear' ? .85 * craft.gear : .18 + Math.abs(this.alpha) * .58;
         const rampDrag = part.id === 'aft' ? craft.ramp * .23 : 0;

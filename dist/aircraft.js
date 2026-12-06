@@ -4,7 +4,7 @@ import {
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { resolveCrashLoad, transmitCrashLoad } from './crashLoads.js';
 import { GroundImpact } from './groundImpact.js';
-import { GRAVITY, RAPIER, orientation, vec } from './physics.js';
+import { GRAVITY, RAPIER, TERRAIN_QUERY, orientation, vec } from './physics.js';
 import { CRUMPLED_THRESHOLD, AirframeDebris, advanceBuckle, buckleCollider, drawBuckle, hasBuckleDrawUpdate,
   hasBuckleHullUpdate, openCrushSkin, openSeam, recordSkin, seamMaterial, setBuckle, setGroundBuckle, tornSeam } from './airframeDamage.js';
 
@@ -76,8 +76,13 @@ function collisionShape(node, role, spec, bounds) {
     .setTranslation(center.x, center.y, center.z) };
 }
 
-export async function loadAircraft({ scene, physics, spec, spawn, prepareMaterial, effects, lowQuality, onEvent }) {
+export async function loadAircraftModel(spec) {
   const { scene: model } = await new GLTFLoader().loadAsync(new URL('./assets/' + spec.id + '.glb', import.meta.url).href);
+  return model;
+}
+
+export async function loadAircraft({ scene, physics, spec, spawn, prepareMaterial, effects, lowQuality, onEvent, model }) {
+  model ??= await loadAircraftModel(spec);
   model.updateMatrixWorld(true);
   const nodes = [];
   model.traverse((node) => { if (node.name.startsWith('P_')) nodes.push(node); });
@@ -149,6 +154,7 @@ export async function loadAircraft({ scene, physics, spec, spawn, prepareMateria
     if (role === 'wing' && subtype === 'outer') parentId = 'wing_inner_' + side;
     if (role === 'engine') {
       if (subtype === 'front') parentId = 'nose';
+      else if (subtype === 'tail') parentId = 'aft';
       else if (spec.id === 'vortex' || spec.rearEngines) parentId = 'aft';
       else parentId = 'wing_' + (side === '2' ? 'outer_' : 'inner_') + subtype;
     }
@@ -249,8 +255,8 @@ class Aircraft {
       if (down.y > -.43) continue;
       const extension = radius * .99;
       const ray = new RAPIER.Ray(hub, down);
-      const hit = this.physics.world.castRayAndGetNormal(ray, extension + tire, true, undefined, undefined, undefined, body,
-        (collider) => this.physics.objects.get(collider.handle)?.type === 'terrain');
+      const hit = this.physics.world.castRayAndGetNormal(ray, extension + tire, true,
+        RAPIER.QueryFilterFlags.ONLY_FIXED, TERRAIN_QUERY, undefined, body);
       part.compression = 0;
       if (!hit) continue;
       this.contactCount++;

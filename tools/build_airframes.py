@@ -138,11 +138,13 @@ def tube_between(name, parent, start, end, radius, mat, sides=12):
 
 
 def deck_crown(spec, station):
-    if not spec.get("deckHump"):
-        return 0
     def smooth(a, b, value):
         u = max(0, min(1, (value - a) / (b - a)))
         return u * u * (3 - 2 * u)
+    if spec.get("doubleDeck"):
+        return spec["radius"] * .51 * smooth(-.45, -.30, station) * (1 - smooth(.36, .495, station))
+    if not spec.get("deckHump"):
+        return 0
     return spec["radius"] * .56 * smooth(-.035, .23, station) * (1 - smooth(.395, .49, station))
 
 
@@ -165,6 +167,9 @@ def windshield(spec, parent, knots, glass, seals):
         "meridian": [(.403, .463, 1.50), (.391, .448, 1.04), (.368, .421, .76), (.339, .387, .70)],
         "titan": [(.410, .470, 1.50), (.404, .459, 1.04), (.383, .435, .73), (.351, .407, .63)],
         "sovereign": [(.408, .460, 1.50), (.395, .448, 1.01), (.374, .421, .78), (.343, .393, .72)],
+        "a380": [(.415, .461, 1.50), (.407, .452, 1.10), (.390, .433, .88), (.363, .402, .82)],
+        "dash8": [(.411, .474, 1.50), (.403, .463, 1.08), (.391, .445, .75), (.358, .413, .64)],
+        "md11": [(.409, .470, 1.50), (.396, .455, .98), (.374, .429, .74), (.35, .403, .64)],
     }
     stations = layouts.get(spec["id"], [(.409, .470, 1.50), (.399, .452, 1.01),
                                        (.372, .423, .73), (.339, .390, .67)])
@@ -258,6 +263,13 @@ def mount_engine(spec, engine, rear, skin):
         # The nose cowling and mount overlap inside the forward bulkhead.
         loft("Nose engine fairing", [(target.y - el * .10, er * .73, er * .77, 0),
              (base.y, er * .70, er * .72, 0), (.035 * el, er * .90, er * .89, 0)], engine, [skin], count=24)
+    elif spec.get("tailEngine") and abs(origin.x) < .001:
+        target = Vector((0, -.365 * length, .63 * radius)) - origin
+        mesh("Tail engine mounting keel", [
+            (-er*.47, -el*.3, -er*.18), (er*.47, -el*.3, -er*.18),
+            (er*.47, el*.3, -er*.18), (-er*.47, el*.3, -er*.18),
+            (target.x, target.y-el*.15, target.z), (target.x, target.y+el*.29, target.z)
+        ], [(0,1,2,3),(0,4,1),(3,2,5),(0,3,5,4),(1,4,5,2)], [skin], engine)
     else:
         if rear:
             side = math.copysign(1, origin.x)
@@ -312,7 +324,7 @@ def build_aircraft(spec):
     ]
     if is_jet:
         profiles[-1] = ("nose", [(.325, .975, 0), (.36, .78, -.03), (.4, .60, -.07), (.448, .35, -.10), (.49, .11, -.13), (.514, .015, -.14)])
-    if spec["id"] in ("atlas", "sovereign", "meridian", "orin", "lumen"):
+    if spec["id"] in ("atlas", "sovereign", "meridian", "orin", "lumen", "md11"):
         profiles[-1] = ("nose", [(.325, .975, 0), (.352, .961, -.006), (.378, .923, -.022),
             (.403, .850, -.057), (.429, .741, -.098), (.451, .609, -.144), (.474, .412, -.178),
             (.488, .247, -.195), (.496, .112, -.196), (.50, .010, -.195)])
@@ -321,6 +333,15 @@ def build_aircraft(spec):
                                (-.376, .89, .15), (-.326, .98, .04), (-.28, 1, 0)])
         profiles[-1] = ("nose", [(.325, .975, 0), (.36, .958, -.012), (.397, .877, -.07),
                                   (.434, .716, -.15), (.462, .51, -.23), (.488, .25, -.25), (.50, .02, -.25)])
+    if spec.get("doubleDeck"):
+        profiles[0] = ("aft", [(-.5, .09, .31), (-.465, .31, .21), (-.425, .56, .10),
+                               (-.372, .79, -.015), (-.326, .96, 0), (-.28, 1, 0)])
+        profiles[-1] = ("nose", [(.325, .975, 0), (.36, .964, -.014), (.39, .911, -.045),
+                                 (.417, .820, -.088), (.446, .695, -.159), (.473, .518, -.233),
+                                 (.49, .292, -.27), (.50, .015, -.28)])
+    if spec["id"] == "dash8":
+        profiles[-1] = ("nose", [(.325, .975, 0), (.374, .955, -.018), (.414, .845, -.074),
+                                 (.450, .64, -.21), (.478, .36, -.30), (.50, .016, -.32)])
     parts = {}
     for name, rings in profiles:
         origin = 0 if name == "center" else length * (rings[0][0] + rings[-1][0]) / 2
@@ -338,8 +359,8 @@ def build_aircraft(spec):
                 for sign in (-1, 1):
                     oval("Cabin porthole", part, (sign * radius * .963, y * length - origin, radius * .30),
                          (.052 * radius, .093 * radius, .097 * radius), glass)
-                    if spec.get("deckHump") and .19 < y < .32:
-                        x, pos, z = shell_point(spec, rings, y, .76, radius * .015)
+                    if (spec.get("deckHump") and .19 < y < .32) or spec.get("doubleDeck"):
+                        x, pos, z = shell_point(spec, rings, y, .65 if spec.get("doubleDeck") else .76, radius * .015)
                         oval("Upper deck window", part, (sign * x, pos - origin, z),
                              (.052 * radius, .078 * radius, .080 * radius), glass)
     detail_shell(spec, parts, profiles, skin, stripe, glass, steel)
@@ -399,7 +420,7 @@ def build_aircraft(spec):
     fin_positions = (-radius * .96, radius * .96) if is_jet else (0,)
     for index, x in enumerate(fin_positions):
         tailfin = group("P_fin" + (f"_{index + 1}" if is_jet else ""), main, (x, -length * .37, radius * .61))
-        height = length * (.14 if is_jet else .153)
+        height = length * spec.get("finHeight", .14 if is_jet else .153)
         wing("Vertical stabilizer skin", [(0, .10 * length, .222 * length, 0), (.52 * height, .032 * length, .140 * length, 0),
              (height, -.037 * length, .052 * length, radius * (.54 if is_jet else 0))], tailfin, skin, True, .065)
         rudder = group("A_rudder" + (f"_{index + 1}" if is_jet else ""), tailfin, (0, -.097 * length, .16 * height))
@@ -416,6 +437,8 @@ def build_aircraft(spec):
     ]
     if spec["engines"] == 1:
         engine_positions = [("front", (0, length * .482, -radius * .15))]
+    if spec.get("tailEngine"):
+        engine_positions.append(("tail", (0, -length * .414, radius * 1.15)))
     for label, position in engine_positions:
         engine = group(f"P_engine_{label}", main, position)
         loft("Nacelle cowling", [(el * -.55, er * .63, er * .62, 0), (el * -.30, er * .95, er * .93, 0),
@@ -432,8 +455,9 @@ def build_aircraft(spec):
         mount_engine(spec, engine, rear_engines, skin)
         if spec.get("prop"):
             prop = group("A_prop_" + label, engine, (0, el * .54, 0))
-            for b in range(3):
-                a = b * math.tau / 3
+            blades = spec.get("propBlades", 3)
+            for b in range(blades):
+                a = b * math.tau / blades
                 blade = oval("Propeller blade", prop, (math.sin(a) * er * 1.47, 0, math.cos(a) * er * 1.47),
                              (er * .22, er * .078, er * 1.40), inner)
                 blade.rotation_euler.y = a

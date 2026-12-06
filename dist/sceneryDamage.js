@@ -80,6 +80,7 @@ export class SceneryDamage {
     if (section.breachable) {
       this.world.physics.setTowerSurface(section.physics);
       this.towers.addFloor(section);
+      this.breach.register(section);
     }
   }
 
